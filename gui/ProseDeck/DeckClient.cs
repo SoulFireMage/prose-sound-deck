@@ -26,10 +26,10 @@ public sealed class DeckClient : IDisposable
     /// <summary>True once the engine has stopped or been stopped; start a new client then.</summary>
     public bool IsClosed => _closed != null;
 
-    private DeckClient(string path)
+    private DeckClient(string path, string? posModel)
     {
         EnginePath = path;
-        var psi = new ProcessStartInfo(path, "--stdio")
+        var psi = new ProcessStartInfo(path)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -41,6 +41,10 @@ public sealed class DeckClient : IDisposable
             StandardErrorEncoding = new UTF8Encoding(false),
             WorkingDirectory = Path.GetDirectoryName(path)!,
         };
+        // The engine runs in its own folder, so a relative model path is made absolute here,
+        // against the folder the app was started from.
+        if (!string.IsNullOrWhiteSpace(posModel)) psi.ArgumentList.Add("--pos-model=" + Path.GetFullPath(posModel.Trim()));
+        psi.ArgumentList.Add("--stdio");
         _proc = Process.Start(psi) ?? throw new InvalidOperationException("could not start the deck engine");
         _proc.ErrorDataReceived += (_, e) =>
         {
@@ -83,7 +87,7 @@ public sealed class DeckClient : IDisposable
         throw new DeckException("deck.exe not found. Build it with 'cargo build --release', or set PROSEDECK_ENGINE to its path.");
     }
 
-    public static DeckClient Start(string path) => new(path);
+    public static DeckClient Start(string path, string? posModel = null) => new(path, posModel);
 
     private async Task ReadLoop()
     {

@@ -313,7 +313,11 @@ pub struct CompareArgs {
 
 fn compare_table(c: &profile::Comparison) -> String {
     let f = |v: Option<f64>| v.map(|x| format!("{x:.3}")).unwrap_or_else(|| "-".into());
-    let mut s = format!("against profile '{}'\n\n{:<28} {:<10} {:>7} {:>9} {:>9} {:>7} {:>7}  {:<7} runs\n", c.profile, "signal", "stream", "samples", "median", "profile", "z", "z(ch)", "band");
+    let mut s = format!("against profile '{}'\n", c.profile);
+    if let Some(why) = &c.skipped_reason {
+        s.push_str(&format!("not compared: {} ({why})\n", c.skipped.join(", ")));
+    }
+    s.push_str(&format!("\n{:<28} {:<10} {:>7} {:>9} {:>9} {:>7} {:>7}  {:<7} runs\n", "signal", "stream", "samples", "median", "profile", "z", "z(ch)", "band"));
     for (id, streams) in &c.signals {
         for (stream, x) in streams {
             if x.samples == 0 {
@@ -440,6 +444,9 @@ pub fn suggest_cmd(a: SuggestArgs, lexargs: &LexArgs) -> Result<()> {
                 }
                 if !any {
                     s.push_str("  none\n");
+                }
+                if let Some(why) = &c.skipped_reason {
+                    s.push_str(&format!("  not compared: {} ({why})\n", c.skipped.join(", ")));
                 }
             }
             s

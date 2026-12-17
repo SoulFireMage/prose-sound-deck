@@ -60,6 +60,31 @@ fn training_is_deterministic_and_the_model_round_trips() {
 }
 
 #[test]
+fn the_model_carries_its_training_note_and_reads_old_files() {
+    let ex = examples_from_conllu(CONLLU);
+    let a = train(&ex, 2, |_, _| {}).with_source("UD English-EWT + UD English-GUM (non-commercial)");
+    let back = Tagger::from_bytes(&a.to_bytes()).unwrap();
+    assert_eq!(back.source(), "UD English-EWT + UD English-GUM (non-commercial)");
+    assert!(back.has_note());
+    // A version 1 file is the same body behind the old magic, with no note: its data is unknown.
+    let v2 = train(&ex, 2, |_, _| {}).with_source("").to_bytes();
+    let mut v1 = b"DECKPOS1".to_vec();
+    v1.extend_from_slice(&v2[10..]); // drop the new magic and the empty note's length
+    let old = Tagger::from_bytes(&v1).unwrap();
+    assert!(!old.has_note() && old.source().contains("unknown"));
+    assert_eq!(old.len(), back.len());
+    // An over-long note is cut at a character boundary and still reads back.
+    let long = "a".repeat(65_534) + "é and more";
+    let cut = Tagger::from_bytes(&train(&ex, 1, |_, _| {}).with_source(&long).to_bytes()).unwrap();
+    assert_eq!(cut.source(), "a".repeat(65_534));
+    // A note that runs past the end of the file is damage.
+    let mut cut = b"DECKPOS2".to_vec();
+    cut.extend_from_slice(&40u16.to_le_bytes());
+    cut.extend_from_slice(b"short");
+    assert!(Tagger::from_bytes(&cut).is_err());
+}
+
+#[test]
 fn damaged_models_are_rejected() {
     let ex = examples_from_conllu(CONLLU);
     let bytes = train(&ex, 2, |_, _| {}).to_bytes();

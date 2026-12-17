@@ -41,6 +41,10 @@ pub struct LexArgs {
     /// Project names list (one per line).
     #[arg(long, global = true)]
     names: Option<PathBuf>,
+    /// POS model built by deck-train. Defaults to <assets>/pos.bin, or the older
+    /// <assets>/pos-ewt.bin, if present.
+    #[arg(long, global = true)]
+    pos_model: Option<PathBuf>,
 }
 
 impl LexArgs {
@@ -59,12 +63,41 @@ impl LexArgs {
                 }
             }
         }
-        // The POS model is built locally by deck-train (it derives from CC BY-SA data and is
-        // not distributed). Without it, the POS signals and transforms report unavailable.
-        let pos = assets.join("pos-ewt.bin");
-        if pos.is_file() {
-            let bytes = std::fs::read(&pos).with_context(|| format!("reading {}", pos.display()))?;
-            lex.load_tagger(&bytes).map_err(anyhow::Error::msg)?;
+        // The POS model is built locally by deck-train (it derives from share-alike treebanks and
+        // is not distributed). Without it, the POS signals and transforms report unavailable.
+        // An explicit --pos-model must load. Otherwise pos.bin, then the older pos-ewt.bin; only a
+        // file that is genuinely absent is skipped, so an unreadable pos.bin is an error rather
+        // than a silent switch to another model.
+        let pos = match &self.pos_model {
+            Some(p) => Some(p.clone()),
+            None => {
+                let mut found = None;
+                for name in ["pos.bin", "pos-ewt.bin"] {
+                    let p = assets.join(name);
+                    // symlink_metadata: a link at pos.bin, even a broken one, is not "absent".
+                    match std::fs::symlink_metadata(&p) {
+                        Ok(_) => {
+                            found = Some(p);
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(anyhow::anyhow!("reading POS model {}: {e}", p.display())),
+                    }
+                }
+                found
+            }
+        };
+        if let Some(pos) = pos {
+            let bytes = std::fs::read(&pos).with_context(|| format!("reading POS model {}", pos.display()))?;
+            lex.load_tagger(&bytes).map_err(|e| anyhow::anyhow!("POS model {}: {e}", pos.display()))?;
+            // A model found by default must say what it was trained on: an older one may hold
+            // non-commercial data. Naming it with --pos-model is the explicit choice to use it.
+            if self.pos_model.is_none() && !lex.tagger().is_some_and(|t| t.has_note()) {
+                anyhow::bail!(
+                    "POS model {} does not record what it was trained on (it predates training notes); retrain it (scripts/fetch-assets.ps1 -Treebank), or use it anyway with --pos-model",
+                    pos.display()
+                );
+            }
         }
         if let Some(p) = &self.pronounce {
             lex.load_overrides(&read(p)?).map_err(anyhow::Error::msg)?;
@@ -257,6 +290,8 @@ fn run() -> Result<()> {
             let src = read_input(&input)?;
             let doc = deck_core::text::parse(&src, QuoteStyle::Auto);
             let tags = tagger.tag_doc(&doc, &src);
+            // Which model tagged this (its hash and training note), on stderr so stdout stays data.
+            eprintln!("POS model {}: {}", lex.hashes.pos.as_deref().unwrap_or("?"), tagger.source());
             if json {
                 // Written through a locked handle so a closed pipe (`| head`) is an error, not a panic.
                 let mut out = std::io::stdout().lock();

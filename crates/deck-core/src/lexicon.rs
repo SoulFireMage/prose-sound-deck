@@ -206,7 +206,7 @@ impl Lexicon {
         Ok(())
     }
 
-    /// Load the POS model (`pos-ewt.bin`, built by deck-train).
+    /// Load the POS model (`pos.bin`, built by deck-train).
     pub fn load_tagger(&mut self, bytes: &[u8]) -> Result<(), String> {
         let t = crate::pos::Tagger::from_bytes(bytes)?;
         let h = Sha256::digest(bytes);

@@ -73,7 +73,7 @@ public partial class MainWindow : Window
         catch (Exception ex) { SetStatus(ex.Message); return; }
         try
         {
-            _deck = DeckClient.Start(path);
+            _deck = DeckClient.Start(path, _settings.PosModel);
             var ping = await _deck.Request("ping");
             SetStatus($"Engine {ping?["engine"]} ready ({path}).");
             await LoadRules();
@@ -209,20 +209,24 @@ public partial class MainWindow : Window
         var gen = _docGen;
         await Run("Analysing…", async () =>
         {
-            var signals = await AnalyseText(_text);
+            var (signals, parser) = await AnalyseReport(_text);
             if (gen != _docGen) return;
             _signals = signals;
             var words = _text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
-            SetStatus($"{words:N0} words · {_signals.Count} signals measured.");
+            SetStatus($"{words:N0} words · {_signals.Count} signals measured · parser: {parser}.");
             RebuildRows();
             Render();
         });
     }
 
-    private async Task<List<SignalInfo>> AnalyseText(string text)
+    private async Task<List<SignalInfo>> AnalyseText(string text) => (await AnalyseReport(text)).Signals;
+
+    /// <summary>The signals, and the parser label naming the POS model and what it was trained on.</summary>
+    private async Task<(List<SignalInfo> Signals, string Parser)> AnalyseReport(string text)
     {
         var report = await _deck!.Request("analyze", new JsonObject { ["text"] = text });
-        return Analysis.Parse(report!, new OffsetMap(text));
+        var parser = report?["version"]?["parser"]?.GetValue<string>() ?? "unknown";
+        return (Analysis.Parse(report!, new OffsetMap(text)), parser);
     }
 
     private void SaveAs_Executed(object sender, ExecutedRoutedEventArgs e)
@@ -1044,7 +1048,7 @@ public partial class MainWindow : Window
         }
         if (_deck == null)
         {
-            try { _deck = DeckClient.Start(DeckClient.FindEngine()); }
+            try { _deck = DeckClient.Start(DeckClient.FindEngine(), _settings.PosModel); }
             catch (Exception ex) { SetStatus("The engine is not running: " + ex.Message); return false; }
         }
         if (_text.Length == 0) { SetStatus("Open a chapter first."); return false; }

@@ -1,0 +1,12 @@
+You are reviewing a change to the Prose Sound Deck repository in the current folder (C:\ProseStylist), read-only. Do not run any commands at all, not even git: only read files. Do NOT open anything under trials/ or assets/ (private manuscripts and licensed data), and do not quote chapter text.
+
+The change (uncommitted, on top of commit d2bc27e) lets the POS tagger train on fiction:
+1. crates/deck-train/src/main.rs: rewritten. Always trains on UD English-EWT; `--with gum,lines` adds UD English-GUM and UD English-LinES (CC BY-NC-SA 4.0) training splits; `--out NAME` (default pos.bin) names the model in the assets folder; prints dev/test scores for every treebank present; keeps the existing read-back and EWT-dev gates; writes via a .tmp file and rename.
+2. crates/deck-cli/src/main.rs: a global `--pos-model PATH` option; by default the CLI loads <assets>/pos.bin, or the legacy <assets>/pos-ewt.bin. lexicon.rs and transform.rs only changed a model name in a comment and an error message.
+3. scripts/fetch-assets.ps1: a `-Fiction` switch (implies -Treebank) that also fetches GUM and LinES and trains with `--with gum,lines`.
+4. scripts/pos_benchmark.py: `score --compare NAME=MODEL` (repeatable) re-tags the sampled sentences with another model, using chapter paths recorded at prepare time (bench["sources"], outside the fingerprinted rows), and scores it against the same frozen hand tags; the scoring code was refactored from tuples to dicts to handle any number of systems.
+5. README.md: the POS model section rewritten: two models, licences, and benchmark results for both.
+
+Look for real bugs: argument parsing in the trainer (ordering, duplicates, bad values, path traversal through --out), whether a model trained with non-commercial data could be picked up or shipped without the user knowing, the CLI default-model logic and error handling, the fetch script (switch logic, partial downloads, error handling), the --compare path (stale or moved chapters, mismatched sentences, name clashes, how gold is derived, whether comparisons are fair), regressions from the refactor, and README claims the code or numbers do not support. The earlier reviews of this script are in debate/reviews/p2bench_*.md for context.
+
+Reply with a numbered list of findings, most serious first, each with file:line, the problem, a concrete failing case and the fix. Say plainly if a finding is minor. If you find nothing serious, say so.

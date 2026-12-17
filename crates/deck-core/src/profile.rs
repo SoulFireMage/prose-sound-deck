@@ -45,6 +45,11 @@ pub struct Profile {
     pub engine: String,
     /// The effective analysis configuration hash. Comparisons with another configuration are rejected.
     pub config_hash: String,
+    /// Hash of the POS model the chapters were tagged with (none: no model). POS-dependent
+    /// signals are only compared against chapters tagged with the same model. Absent in older
+    /// profiles, which predate the check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pos_model: Option<String>,
     pub chapters: Vec<ChapterInfo>,
     /// signal id → stream → statistics
     pub signals: BTreeMap<String, BTreeMap<String, Stat>>,
@@ -197,6 +202,9 @@ pub fn build(name: &str, chapters: &[(String, &Report)]) -> Result<Profile, Stri
         if !r.config.include_samples {
             return Err(format!("chapter '{n}' was analysed without samples"));
         }
+        if r.version.assets.pos != first.1.version.assets.pos {
+            return Err(format!("chapter '{n}' was tagged with a different POS model from '{}'", first.0));
+        }
     }
     let mut signals: BTreeMap<String, BTreeMap<String, Stat>> = BTreeMap::new();
     for (id, sig) in &first.1.signals {
@@ -216,6 +224,7 @@ pub fn build(name: &str, chapters: &[(String, &Report)]) -> Result<Profile, Stri
         name: name.into(),
         engine: env!("CARGO_PKG_VERSION").into(),
         config_hash: hash.clone(),
+        pos_model: first.1.version.assets.pos.clone(),
         chapters: chapters.iter().map(|(n, r)| ChapterInfo { name: n.clone(), words: r.document.words }).collect(),
         signals,
         correlations: correlations(chapters),
@@ -457,6 +466,12 @@ pub struct Comparison {
     pub config_hash: String,
     /// signal → stream → comparison
     pub signals: BTreeMap<String, BTreeMap<String, SignalCompare>>,
+    /// POS-dependent signals left out because the chapter and the profile were tagged with
+    /// different POS models (or the profile predates the check), and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_reason: Option<String>,
 }
 
 /// Compare an analysed chapter against a profile. `min_samples`: below this, z is null.
@@ -471,8 +486,14 @@ pub fn compare(report: &Report, profile: &Profile, min_samples: usize) -> Result
         ));
     }
     let mut signals: BTreeMap<String, BTreeMap<String, SignalCompare>> = BTreeMap::new();
+    let pos_differs = profile.pos_model != report.version.assets.pos;
+    let mut skipped = Vec::new();
     for (id, sig) in &report.signals {
         let Some(pstreams) = profile.signals.get(*id) else { continue };
+        if pos_differs && crate::catalogue::meta(id).is_some_and(|m| m.needs == "pos") {
+            skipped.push(id.to_string());
+            continue;
+        }
         for (stream, series) in &sig.streams {
             let Some(ps) = pstreams.get(*stream) else { continue };
             let vals: Vec<f64> = series.samples.iter().filter_map(|s| s.value).collect();
@@ -548,7 +569,12 @@ pub fn compare(report: &Report, profile: &Profile, min_samples: usize) -> Result
             );
         }
     }
-    Ok(Comparison { schema: COMPARE_SCHEMA, profile: profile.name.clone(), config_hash: profile.config_hash.clone(), signals })
+    let skipped_reason = (!skipped.is_empty()).then(|| match (&profile.pos_model, &report.version.assets.pos) {
+        (None, _) => format!("profile '{}' does not record its POS model; rebuild it to compare POS signals", profile.name),
+        (Some(_), None) => format!("no POS model is loaded for this chapter, while profile '{}' was built with one", profile.name),
+        (Some(_), Some(_)) => format!("profile '{}' was tagged with a different POS model; rebuild it with this one, or use --pos-model", profile.name),
+    });
+    Ok(Comparison { schema: COMPARE_SCHEMA, profile: profile.name.clone(), config_hash: profile.config_hash.clone(), signals, skipped, skipped_reason })
 }
 
 #[cfg(test)]
@@ -653,5 +679,33 @@ mod tests {
         let other = crate::analyze("The cat sat.", &lx, &Config { window_words: 6, ..Config::default() }).unwrap();
         assert!(compare(&other, &p, 1).is_err());
         assert!(build("x", &[("a".into(), &a), ("o".into(), &other)]).is_err());
+    }
+
+    #[test]
+    fn pos_signals_are_only_compared_under_the_same_model() {
+        let cfg = Config::default();
+        let text = "The old dog ran very fast down the long road. ".repeat(40);
+        let with = |dict: &[(&str, &str)]| {
+            let mut lx = mini();
+            lx.load_tagger(&crate::pos::Tagger::from_dict(dict).to_bytes()).unwrap();
+            crate::analyze(&text, &lx, &cfg).unwrap()
+        };
+        let a = with(&[("old", "ADJ"), ("long", "ADJ"), ("ran", "VERB")]);
+        let b = with(&[("old", "ADJ"), ("long", "ADJ"), ("ran", "VERB"), ("fast", "ADV")]);
+        let p = build("t", &[("a".into(), &a)]).unwrap();
+        assert!(p.pos_model.is_some());
+        // Same model: everything is compared.
+        let same = compare(&a, &p, 1).unwrap();
+        assert!(same.skipped.is_empty() && same.signals.contains_key("orn.adj_density"));
+        // Another model: the POS signals are left out, the rest still compared.
+        let other = compare(&b, &p, 1).unwrap();
+        assert!(other.skipped.contains(&"orn.adj_density".to_string()) && other.skipped_reason.is_some());
+        assert!(!other.signals.contains_key("orn.adj_density") && other.signals.contains_key("sentence.length"));
+        // Chapters tagged by different models cannot share a profile.
+        assert!(build("x", &[("a".into(), &a), ("b".into(), &b)]).is_err());
+        // An older profile without the record compares everything except the POS signals.
+        let mut old = p.clone();
+        old.pos_model = None;
+        assert!(compare(&a, &old, 1).unwrap().skipped_reason.unwrap().contains("rebuild"));
     }
 }

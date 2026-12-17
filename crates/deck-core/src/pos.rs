@@ -7,7 +7,9 @@
 //! each word as features, so training and use see the same units.
 //!
 //! This module does no I/O: the model arrives as bytes, and training takes sentences in memory.
-//! The trained weights derive from UD English-EWT (CC BY-SA 4.0) and are not redistributed.
+//! The trained weights derive from Universal Dependencies treebanks (EWT is CC BY-SA 4.0; GUM
+//! and LinES, used only on request, are CC BY-NC-SA 4.0), carry a note saying which, and are
+//! never redistributed.
 
 use std::collections::HashMap;
 
@@ -232,14 +234,20 @@ fn tag_name(t: Option<u8>, k: usize) -> &'static str {
     }
 }
 
-/// A trained tagger: hashed feature weights and a dictionary of unambiguous frequent words.
+/// A trained tagger: hashed feature weights and a dictionary of unambiguous frequent words, plus
+/// a note of the data it was trained on (and that data's licence), carried in the model file.
 #[derive(Debug, Default)]
 pub struct Tagger {
     weights: HashMap<u64, Vec<(u8, f32)>>,
     tagdict: HashMap<String, u8>,
+    source: String,
 }
 
-const MAGIC: &[u8; 8] = b"DECKPOS1";
+/// Version 1 files carry no training note, and some were trained on non-commercial data, so
+/// what went into one is unknown.
+const MAGIC_V1: &[u8; 8] = b"DECKPOS1";
+const MAGIC: &[u8; 8] = b"DECKPOS2";
+pub const UNKNOWN_SOURCE: &str = "unknown training data (an older model without a note: retrain it)";
 
 impl Tagger {
     pub fn tag(&self, sent: &[TagToken]) -> Vec<u8> {
@@ -279,9 +287,33 @@ impl Tagger {
         out
     }
 
+    /// What the model was trained on, e.g. "UD English-EWT (CC BY-SA 4.0)".
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// False for an older model that does not record what it was trained on.
+    pub fn has_note(&self) -> bool {
+        self.source != UNKNOWN_SOURCE
+    }
+
+    /// Record what the model was trained on; it is written into the model file.
+    pub fn with_source(mut self, source: &str) -> Self {
+        self.source = source.to_string();
+        self
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(MAGIC);
+        // At most u16::MAX bytes, cut at a character boundary so the note stays valid UTF-8.
+        let mut cut = self.source.len().min(u16::MAX as usize);
+        while !self.source.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let note = &self.source.as_bytes()[..cut];
+        b.extend_from_slice(&(note.len() as u16).to_le_bytes());
+        b.extend_from_slice(note);
         b.extend_from_slice(&(self.tagdict.len() as u32).to_le_bytes());
         let mut dict: Vec<_> = self.tagdict.iter().collect();
         dict.sort();
@@ -308,9 +340,14 @@ impl Tagger {
     pub fn from_bytes(b: &[u8]) -> Result<Self, String> {
         let bad = || "the POS model file is damaged or from another version".to_string();
         let mut r = Reader { b, at: 0 };
-        if r.take(8).ok_or_else(bad)? != MAGIC {
-            return Err(bad());
-        }
+        let source = match r.take(8).ok_or_else(bad)? {
+            m if m == MAGIC_V1 => UNKNOWN_SOURCE.to_string(),
+            m if m == MAGIC => {
+                let len = r.u16().ok_or_else(bad)? as usize;
+                std::str::from_utf8(r.take(len).ok_or_else(bad)?).map_err(|_| bad())?.to_string()
+            }
+            _ => return Err(bad()),
+        };
         let nd = r.u32().ok_or_else(bad)? as usize;
         // Each entry takes at least 3 bytes (dictionary) or 9 bytes (weights): a count larger
         // than the rest of the file allows is damage, refused before anything is reserved.
@@ -354,7 +391,7 @@ impl Tagger {
         if r.at != b.len() {
             return Err(bad());
         }
-        Ok(Tagger { weights, tagdict })
+        Ok(Tagger { weights, tagdict, source })
     }
 
     /// A lookup-only tagger for tests: listed words get their tag, everything else is NOUN.
@@ -363,7 +400,7 @@ impl Tagger {
         let mut weights = HashMap::new();
         weights.insert(h(&["bias"]), vec![(NOUN, 1.0)]);
         let tagdict = entries.iter().map(|(w, t)| (w.to_string(), tag_id(t).expect("tag"))).collect();
-        Tagger { weights, tagdict }
+        Tagger { weights, tagdict, source: "test lookup".into() }
     }
 
     pub fn len(&self) -> usize {
@@ -500,7 +537,7 @@ pub fn train(examples: &[Example], iterations: usize, mut progress: impl FnMut(u
             weights.insert(k, ws);
         }
     }
-    Tagger { weights, tagdict }
+    Tagger { weights, tagdict, source: String::new() }
 }
 
 /// Words seen at least 20 times with one tag at least 97% of the time are tagged by lookup.

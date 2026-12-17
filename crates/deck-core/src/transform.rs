@@ -602,7 +602,7 @@ pub fn run(src: &str, lex: &Lexicon, cfg: &TransformConfig, style: QuoteStyle) -
     if lex.tagger().is_none() {
         let want = rules.iter().find(|m| needs_pos(m) || (m.id == "lex.phrase_map" && cfg.phrase_map.iter().any(|e| e.pos.is_some())));
         if let Some(m) = want {
-            return Err(format!("transform '{}' needs the POS model (pos-ewt.bin), which is not installed; see the README to build it", m.id));
+            return Err(format!("transform '{}' needs the POS model (pos.bin), which is not installed; see the README to build it", m.id));
         }
     }
     let mut text = src.to_string();

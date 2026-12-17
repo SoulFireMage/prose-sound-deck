@@ -89,6 +89,10 @@ public sealed class Settings
     public Dictionary<string, bool> Rules { get; set; } = [];
     public string? LastFolder { get; set; }
     public string? LastSignal { get; set; }
+    /// <summary>A POS model for the engine (deck --pos-model), e.g. the non-commercial
+    /// pos-fiction.bin, as a full path (a relative one is taken from the folder the app was
+    /// started in); unset, the engine uses its default, assets/pos.bin.</summary>
+    public string? PosModel { get; set; }
 
     private static string FilePath
     {

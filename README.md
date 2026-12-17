@@ -11,7 +11,7 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 | **P0** | Preprocessor, pronunciation chain, Tier 1 signals, `deck analyze` | **Built** |
 | **P1** | Profiles, `compare`, `suggest`, deterministic transforms, one-shot mix mode, `--stdio` | **Built** |
 | **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
-| **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built**; fiction benchmark run (adjectives weak, see below) |
+| **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built**; fiction benchmark run, fiction-trained model optional and non-commercial (see below) |
 | P3 | Review mode (in the desktop app), profile and curve targets | Planned |
 | Later | Local web viewer (`deck serve`) | Deferred |
 
@@ -24,36 +24,48 @@ Requires a recent stable Rust (built and tested with 1.100).
 ```powershell
 ./scripts/fetch-assets.ps1      # downloads CMUdict and the Brysbaert concreteness list into ./assets (git-ignored)
 ./scripts/fetch-assets.ps1 -Treebank   # optional: also fetches UD English-EWT and trains the POS model
+./scripts/fetch-assets.ps1 -Fiction    # also trains a second, fiction-tuned model (non-commercial), used only on request
 cargo build --release
 cargo test
 ```
 
 ### The POS model
 
-The part-of-speech tagger is a greedy averaged perceptron (17 Universal Dependencies tags) written in Rust; there is no Python at run time. Its weights are trained on **UD English-EWT**, which is CC BY-SA 4.0, so the trained model (`assets/pos-ewt.bin`, about 4 MB) is built on your machine and never committed. `-Treebank` downloads the treebank (about 19 MB) and runs the trainer; by hand it is:
+The part-of-speech tagger is a greedy averaged perceptron (17 Universal Dependencies tags) written in Rust; there is no Python at run time. It is trained on your machine from Universal Dependencies treebanks, and the models are never committed, because the treebanks are share-alike. The treebanks are pinned to a commit and checked against SHA-256 sums, so scores can be reproduced:
+
+| Switch | Model | Trains on | Licence of the data | Used |
+|---|---|---|---|---|
+| `-Treebank` | `assets/pos.bin`, about 4 MB | UD English-EWT (web text, about 19 MB) | CC BY-SA 4.0 | by default |
+| `-Fiction` | also `assets/pos-fiction.bin`, about 7 MB | EWT plus UD English-GUM (14 genres including fiction, about 27 MB) and UD English-LinES (mostly literature, about 7 MB) | GUM and LinES are **CC BY-NC-SA 4.0**: **non-commercial use only** | only when asked |
+
+By hand:
 
 ```powershell
-cargo run --release -p deck-train -- assets      # reads assets/ud-ewt/*.conllu, writes assets/pos-ewt.bin (about 3 s)
-deck tags chapter.md                             # every word with its tag, to check (--json: spans too)
+cargo run --release -p deck-train -- assets                     # EWT only, writes assets/pos.bin (about 3 s)
+cargo run --release -p deck-train -- assets --with gum,lines    # fiction treebanks too, writes assets/pos-fiction.bin (about 6 s)
+deck tags chapter.md                                            # every word with its tag (--json: spans too)
+deck --pos-model assets/pos-fiction.bin analyze chapter.md      # use the fiction model
 ```
 
-The trainer tags the engine's own words (*don't* and *well-known* are one word each), so training and use see the same units. Accuracy on EWT's held-out test set is about **93%** (adjectives 88%, adverbs 90%). Without the model, the POS signals report `resource_unavailable` and the two POS transforms refuse to run; everything else works.
+`deck` uses `assets/pos.bin`, or an older `assets/pos-ewt.bin`, unless `--pos-model` names another; in the desktop app, set `"PosModel"` in `~/.prosedeck/gui.json` to a model's full path. A model from before training notes existed is refused by default (it may hold non-commercial data); retrain it, or name it with `--pos-model` to use it anyway. The trainer writes a model with non-commercial data to `pos-fiction.bin` unless `--out` names another file (a plain name ending `.bin`, always in the assets folder), so it never replaces the default by accident. Each model carries a note of what it was trained on and under which licences: `deck tags` prints it, every analysis report names it (`version.parser`), and the desktop app shows it after analysing. A saved profile records which model measured it, and `deck compare` leaves the POS signals out, saying why, when a chapter is tagged with a different model. The trainer tags the engine's own words (*don't* and *well-known* are one word each), so training and use see the same units, and prints scores on the held-out data of every treebank present. On EWT's test set both models score about **93%**; the fiction model is better on adjectives (89% against 88%) and on GUM's test set (95% against 94%). Without a model, the POS signals report `resource_unavailable`, and the two POS transforms and `phrase_map` entries with a `pos` constraint refuse to run; everything else works.
 
-**Fiction benchmark.** EWT is web text, so the spec asks for a check on fiction: 200 sentences (3,282 words) sampled from three drafts of one chapter, tagged by this tagger and by spaCy's `en_core_web_sm` 3.8, with every disagreement decided by hand (49 words where both taggers agreed were also corrected). The hand tags follow EWT's conventions.
+**Fiction benchmark.** The spec asks for a check on fiction: 200 sentences (3,282 words) sampled from three drafts of one chapter, tagged by the EWT model and by spaCy's `en_core_web_sm` 3.8, with every disagreement decided by hand (53 words where both agreed were also corrected). The hand tags follow EWT's conventions. The fiction model was then scored against the same hand tags.
 
-| | all words | ADJ recall | ADJ precision | ADV recall | ADV precision | NOUN F1 | VERB F1 |
+| | all words | ADJ recall | ADJ precision | ADJ F1 | ADV F1 | NOUN F1 | VERB F1 |
 |---|---|---|---|---|---|---|---|
-| this tagger | 93.4% | **74.9%** | **76.7%** | 85.3% | 86.4% | 90.7% | 94.0% |
-| spaCy small | 95.4% | 92.3% | 88.0% | 73.2% | 96.0% | 96.1% | 97.7% |
+| EWT model | 93.3% | 74.9% | 76.7% | **75.8%** | 85.5% | 90.6% | 93.9% |
+| fiction model (`-Fiction`) | **94.4%** | 86.0% | 79.5% | **82.6%** | 85.4% | 92.5% | 95.8% |
+| spaCy small | 95.3% | 92.3% | 88.0% | 90.1% | 82.6% | 96.0% | 97.6% |
 
-- **Adjectives are the weak spot.** Comparatives read as nouns (*the sky grew darker*), adjectives after a verb read as adverbs (*the door swung open*), and words like *cold* and *dark* used as nouns read as adjectives. About one adjective tag in four is wrong either way, so the per-word adjective highlight is unreliable.
-- **The overall rates come out close,** because the two kinds of mistake mostly cancel: pooled over the sample, adjectives per 100 content words are 12.7 against 13.1 by hand (spaCy 14.1), adverbs 14.3 against 14.6 (spaCy 11.5). The sampled sentences are not contiguous, so this shows little overall bias; it does not show that the 150-word passage waveform is right passage by passage.
-- **Adverbs favour this tagger partly by convention:** it follows EWT in tagging *where/when/how* as adverbs, which spaCy does not. Leaving those out, adverb recall is level (83.5% against 82.0%).
-- **Sentence shape (family 9)** compares the coarse classes (noun-like, verb, modifier, function word) of two sentences' first 12 words. 95.6% of opening words land in the right class (spaCy 96.9%), and 130 of 200 openings are entirely right (spaCy 147). Parallelism itself, which compares neighbouring sentences, was not evaluated.
-- **The POS-checked transforms:** for the 4 narration cases of *very/really/rather/somewhat* directly before a word, both taggers agreed with the hand tags on whether that word is an adjective or adverb. That checks only the head test, not the transform's other guards, and 4 is very few. The semicolon transform was not evaluated.
-- **Limits:** one chapter in three drafts, by one author, checked by one annotator (Claude). Mistakes both taggers share can still hide in the 3,000 words where they agreed.
+- **Adjectives were the weak spot, and the fiction treebanks halve the F1 gap to spaCy** (precision closes only about a quarter of its gap). The EWT model reads comparatives as nouns (*the sky grew darker*) and adjectives after a verb as adverbs (*the door swung open*); the fiction model gets most of these. Both still read *cold* or *dark* used as nouns as adjectives at times, and about one adjective tag in five from the fiction model is still wrong, so treat the per-word adjective highlight as a guide.
+- **The fiction model's proper-noun losses look like convention rather than error:** *Dad* is 8 of its 9 misses, and GUM and LinES appear to tag *Dad* and *Mum* as common nouns where EWT (and the hand tags) call them names (our reading of the misses, not something the script measures). The engine treats both as content nouns, so no signal changes.
+- **Pooled rates:** adjectives per 100 content words come out 12.7 (EWT model), 14.1 (fiction model) and 14.1 (spaCy) against 13.1 by hand; adverbs 14.3, 13.8 and 11.5 against 14.7. The sampled sentences are not contiguous, so this shows overall bias, not whether the 150-word passage waveform is right passage by passage.
+- **Adverbs depend partly on convention:** EWT, and so both models, tag *where/when/how* as adverbs, which spaCy does not, and whether a bare *out* or *up* is an adverb or a particle is a judgement call the treebanks make differently.
+- **Sentence shape (family 9)** compares the coarse classes (noun-like, verb, modifier, function word) of two sentences' first 12 words. Opening words in the right class: EWT model 95.5%, fiction model 96.8%, spaCy 96.8%; openings entirely right: 130, 140 and 145 of 200. Parallelism itself, which compares neighbouring sentences, was not evaluated.
+- **The POS-checked transforms:** for the 4 narration cases of *very/really/rather/somewhat* directly before a word, every tagger agreed with the hand tags on whether that word is an adjective or adverb. That checks only the head test, and 4 is very few. The semicolon transform was not evaluated.
+- **Limits:** these figures hold for this sample: one chapter in three drafts, by one author, checked by one annotator (Claude); they do not show how either model does on fiction in general. Words where the EWT model and spaCy agreed were not each checked by hand. The 40 such words the fiction model disagrees with were checked (`score --audit`, though before it was made blind): 4 were corrected and 36 confirmed. Mistakes all three models share can still hide. The proper-noun explanation above comes from reading the misses, not from anything the script reports.
 
-`scripts/pos_benchmark.py` reruns it on any chapters (`deck tags --json` gives the engine's side; spaCy runs in a local `.venv`). Its output folder holds chapter text, so the script only accepts one under `trials/` or outside the repository, and the hand tags are tied to their sample by a fingerprint. The sentences and hand tags stay on your machine.
+`scripts/pos_benchmark.py` reruns it on any chapters (`deck tags --json` gives the engine's side; spaCy runs in a local `.venv`), and `score --compare NAME=MODEL` scores other models against the same hand tags. It records which model made the deck column and each chapter's checksum, refuses a chapter that has changed since, and `score --audit` lists the unchecked agreed words a compared model disagrees with, so a newcomer is not marked down for correcting both originals. Its output folder holds chapter text, so the script only accepts one under `trials/` or outside the repository, and the hand tags are tied to their sample by a fingerprint. The sentences and hand tags stay on your machine.
 
 The assets are not redistributed by this repository. CMUdict has a BSD-style licence. The Brysbaert et al. (2014) concreteness ratings are research data; check their terms before bundling them anywhere. Without the concreteness file, `lex.concreteness` reports `resource_unavailable` and everything else still works.
 

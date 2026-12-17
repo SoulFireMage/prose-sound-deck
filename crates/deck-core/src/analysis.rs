@@ -46,7 +46,7 @@ pub struct VersionBlock {
     pub schema: &'static str,
     pub engine: &'static str,
     pub assets: AssetHashes,
-    pub parser: &'static str,
+    pub parser: String,
     pub config_hash: String,
 }
 
@@ -178,7 +178,10 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
             schema: SCHEMA,
             engine: env!("CARGO_PKG_VERSION"),
             assets: lex.hashes.clone(),
-            parser: if ctx.tags.is_some() { "pos-perceptron/1 (UD English-EWT)" } else { "none (tier 1 only)" },
+            parser: match (ctx.tags.is_some(), lex.tagger()) {
+                (true, Some(t)) => format!("pos-perceptron/1 ({})", t.source()),
+                _ => "none (tier 1 only)".into(),
+            },
             config_hash: crate::lexicon::short_hash(&cfg.analysis_key()),
         },
         config: cfg.clone(),
