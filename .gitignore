@@ -8,3 +8,5 @@
 debate/**/*.log
 # Local Python environment for the POS benchmark (spaCy).
 /.venv/
+# Python bytecode caches.
+__pycache__/

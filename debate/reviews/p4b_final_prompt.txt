@@ -1,0 +1,12 @@
+Final check of P4b of Prose Sound Deck. RULES (strict): run NO commands; only read files; do NOT open anything under trials/ or assets/; do not quote chapter text. Updated full diff: debate/reviews/p4b_diff.txt.
+
+Changes since the last reviews (Neon: debate/reviews/p4b_neon.md; Astra cleared after debate/reviews/p4b_recheck4_astra.md):
+- Neon 1: root_ok now requires spaCy to call the root a verb when the gold does: (s_verb and s_root == g_root) if g_verb else (not s_verb). Score 89.6% -> 89.1%; README row renamed "Main word right and a verb (or rightly verbless)".
+- Neon 2: deps_spacy.py picks each word's representative token as the one with the smallest depth in spaCy's tree (ties: non-PUNCT, then position), and rejects word-level cycles (every word must climb to the root within n steps) before returning.
+- New, deps_spacy.py split_at_words(): before parsing, any spaCy token overlapping more than one deck word (spaCy keeps "1013/1040" or "e.g." whole where deck reads two words) is split with doc.retokenize().split at the words' edges (placeholder heads (tok, 0); the parser then sets all heads). The shared-token rejection stays as a backstop. Before this, 9 units in each of two drafts came back unparsed (all number/number tokens); now none in the three drafts.
+- Neon 3: measure() returns None for n < 2 (test added).
+- Neon 4: deck_exe finds deck or deck.exe; every chapter must report the same parser string; the dead len(f) check is folded into the unpacking; the fingerprint error message names what it covers.
+- Neon 5: README and the missing-model message pin "python -m spacy download en_core_web_sm-3.8.0 --direct"; catalogue names --deps-script and "parsed units".
+Tests and clippy pass; the benchmark re-prepares to the same units.
+
+TASK: confirm these, and look for anything they broke (especially split_at_words: cut points, empty pieces, tokens with trailing punctuation, retokenize rules). Numbered list, most severe first (blocker / should-fix / minor), file:line, then one line: "Clear to commit" or "Fix first".

@@ -17,7 +17,7 @@ pub mod stats;
 pub mod text;
 pub mod transform;
 
-pub use analysis::{analyze, Report};
+pub use analysis::{analyze, analyze_with, Report};
 pub use config::Config;
 pub use lexicon::Lexicon;
 pub use text::{QuoteStyle, Stream};

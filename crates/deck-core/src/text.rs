@@ -356,6 +356,51 @@ fn clean_paragraph(src: &str, lines: &RawPara) -> Vec<CChar> {
     out
 }
 
+/// Cleans the gaps between words as the tokenizer saw them: inline Markdown removed as in a
+/// paragraph, and every run of whitespace (line breaks included) reduced to one space. The lines
+/// around a gap are cleaned whole (so a mid-line '>' is not a blockquote marker, and '_' sees its
+/// neighbours), once per stretch of lines, and kept for the next gap.
+pub(crate) struct GapCleaner<'a> {
+    src: &'a str,
+    /// The source's lines, as paragraphs were built from them (line breaks and '\r' left out).
+    lines: Vec<(usize, usize)>,
+    /// (first line, last line) and the cleaned characters of those lines.
+    cache: std::collections::HashMap<(usize, usize), Vec<CChar>>,
+}
+
+impl<'a> GapCleaner<'a> {
+    pub(crate) fn new(src: &'a str) -> Self {
+        GapCleaner { src, lines: lines_with_offsets(src), cache: Default::default() }
+    }
+
+    /// The source between byte offsets s and e, cleaned.
+    pub(crate) fn gap(&mut self, s: usize, e: usize) -> String {
+        let (src, lines) = (self.src, &self.lines);
+        // The first line whose end (its '\r' included) is at or after s, and the last starting at
+        // or before e.
+        let a = lines.partition_point(|l| l.1 + 1 < s);
+        let b = lines.partition_point(|l| l.0 <= e).saturating_sub(1).max(a).min(lines.len().saturating_sub(1));
+        let chars = self.cache.entry((a, b)).or_insert_with(|| {
+            let para: RawPara = lines.get(a..=b).map(<[_]>::to_vec).unwrap_or_default();
+            clean_paragraph(src, &para)
+        });
+        // Characters come in source order, so the gap is one slice of them.
+        let from = chars.partition_point(|ch| ch.off < s);
+        let to = chars.partition_point(|ch| ch.off < e);
+        let mut out = String::new();
+        for ch in &chars[from..to] {
+            if ch.c.is_whitespace() {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            } else {
+                out.push(ch.c);
+            }
+        }
+        out
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tokenisation
 // ---------------------------------------------------------------------------------------------

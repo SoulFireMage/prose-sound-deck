@@ -1,0 +1,14 @@
+Second re-check of P4b of Prose Sound Deck, after fixes for your re-check (debate/reviews/p4b_recheck_astra.md). The updated full diff is debate/reviews/p4b_diff.txt. RULES (strict): run NO commands; only read files; do NOT open anything under trials/ or assets/; do not quote chapter text.
+
+By your numbering:
+1. units.json.tmp is in OUTPUTS (symlink refused), is unlinked first (removing a link, not its target) and created with open(..., "x").
+2. The stdin writer reports over a channel and is waited for with the remaining deadline (recv_timeout), like the readers. stop(child, why) returns the error text: "...; it was stopped" only after try_wait sees the exit, else says it could not be stopped (with the kill error) or had not exited, with the process id.
+3. prepare derives each sampled sentence's expected units from the POS rows (maximal runs of the recorded dialogue flag, 3+ words, as (dialogue, words)) and requires deck's units for that sentence to equal them exactly, in order; it stops otherwise. (Re-run: all 200 sentences match.)
+4. The fingerprint now includes id and dialogue, and score requires ids to be 1..n in order.
+5. deps_spacy.py: any token overlapping more than one word makes the unit unparsed (empty lists); so no shared token can project twice. (Chapter 71's three drafts: no unit lost.)
+6. Mean errors print their denominators ("over the N parsed"); the docstring and summary line say failures count wrong in percentages and are left out of mean errors.
+7. clean_between cleans the whole lines around the gap with clean_paragraph and keeps only characters whose source offset lies in the gap, so '_' and '>' see their context. Test gaps_are_cleaned_in_their_line_context.
+8. Word-to-token lists are built in the same pass as owners.
+9. README stream_bridge sentence reworded; README residual says null under 10 units or when all one length.
+
+TASK: confirm each fix, and look for anything the fixes broke. Numbered list, most severe first (blocker / should-fix / minor), file:line, then one line: "Clear to commit" or "Fix first".

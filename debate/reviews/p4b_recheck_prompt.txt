@@ -1,0 +1,19 @@
+Re-check P4b of Prose Sound Deck after fixes for your review (debate/reviews/p4b_astra.md). The updated full diff is debate/reviews/p4b_diff.txt (new files included). RULES (strict): run NO commands; only read files; do NOT open anything under trials/ or assets/; do not quote chapter text.
+
+What changed, by your numbering:
+1. deps_benchmark.py check_out refuses a symlinked units.json, sheet.txt or gold.txt (as pos_benchmark does), and refuses output inside the repo outside trials/.
+2. prepare checks the POS bench fingerprint, checks every unit's words occur contiguously in its sampled sentence's recorded words (else stops), reports real coverage, writes units.json with a fingerprint of (file, sentence, words) per unit; the sheet's first line is "# units <fp>", and score refuses gold.txt unless its first line matches and units.json's fingerprint still matches its units.
+3. Units with no usable parse (depth null) count as wrong on every measure and are reported; no null is coerced.
+4. read_gold: duplicate ids, unknown ids, malformed lines, negative counts, root out of range all stop; heads must be n numbers forming one tree (one 0, no cycles), and agree with a nonzero root field; units 1..40 must carry heads.
+5. deps_spacy.py: tokens may own several words (bisect over word ends); each word's representative token is the sentence root if it owns it, else the first token headed outside the word; a word no token covers, or a result without exactly one root, returns empty lists (deck then gives nulls). The forced first-root fallback is gone.
+6. unit_text builds the parser input from each word's cleaned text plus the gap between words passed through the same Markdown cleaner as paragraphs (new text::clean_between, whitespace collapsed); offsets are counted linearly. Test: the_parser_sees_text_without_markdown_and_offsets_count_characters.
+7. deck parse prints "no usable parse (n words)" for units whose parse was refused, never indexing the arrays.
+8. deps_spacy.py imports the installed en_core_web_sm package and loads it from there (no working-directory fallback), and checks its meta names that model and version.
+9. The reader threads report over channels; after the child exits, the reads wait only for what is left of the 600 s deadline; kill is followed by a bounded try_wait loop (stop()), also on try_wait errors.
+10. README: "§10 in part", only 40 units fully checked, checks "likely flatter" spaCy (no "upper bound"), root_pos MAE labelled as over the 182 units both call verb-rooted, depth figures labelled as the 40-unit subset, passage-level claim softened to a judgement.
+11. README's stream_bridge sentence now says smoothing, profile statistics and outlier steps still treat a scene's samples as neighbours.
+12. Catalogue: csubjpass and "not xcomp" listed, AUX named, depth says the root is "the main word (usually the main verb)", residual null when all units are one length.
+13. The script's message names --deps-any-version; offsets are linear.
+Benchmark rescored after re-preparing (3 units parse differently now that italics marks are gone; gold unchanged): subordinate exact 82.1%, subord_frac MAE 0.051, the rest unchanged.
+
+TASK: confirm each fix is right and complete, and look for anything the fixes broke. Numbered list, most severe first (blocker / should-fix / minor), file:line, then one line: "Clear to commit" or "Fix first".

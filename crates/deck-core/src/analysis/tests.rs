@@ -239,10 +239,14 @@ fn config_hash_ignores_output_only_fields() {
 fn every_catalogue_signal_is_produced() {
     let mut lx = lex();
     lx.load_concreteness("w,s\nstone,5\ncat,5\ndog,5\nd1,1\nd2,1\nd3,1\nd4,1\nd5,1\nd6,1\nd7,1\n").unwrap();
+    // Without a dependency parser, everything but the syntax signals (needs = deps).
     let r = analyze("The cat sat. The dog ran.", &lx, &Config::default()).unwrap();
     for m in crate::catalogue::CATALOGUE {
-        assert!(r.signals.contains_key(m.id), "missing {}", m.id);
+        assert_eq!(r.signals.contains_key(m.id), m.needs != "deps", "{}", m.id);
     }
+    // With one, every signal in the catalogue.
+    let p = Canned { parses: vec![], seen: Default::default() };
+    let r = analyze_with("The cat sat. The dog ran.", &lx, &Config::default(), Some(&p)).unwrap();
     assert_eq!(r.signals.len(), crate::catalogue::CATALOGUE.len());
 }
 
@@ -422,4 +426,156 @@ fn prominence_follows_stress_digits_and_demotes_function_words() {
     // Without its 0.5 on "about", the gap pattern changes: beats 0, 2, 6, 8 → gaps 2, 4, 2.
     let r = analyze("lemonade the the the lemonade", &verse_lex(), &c).unwrap();
     approx(one(&r, "stress.npvi"), 100.0 * (2.0 / 3.0 + 2.0 / 3.0) / 2.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Families 7 and 8: syntax from a dependency parser (a scripted stand-in here)
+// ---------------------------------------------------------------------------------------------
+
+/// Replies with canned parses, keyed by unit text; records what it was sent.
+/// (unit text, heads, labels, POS)
+type CannedParse = (&'static str, Vec<i64>, Vec<&'static str>, Vec<&'static str>);
+
+struct Canned {
+    parses: Vec<CannedParse>,
+    seen: std::cell::RefCell<Vec<UnitText>>,
+}
+
+impl DepParser for Canned {
+    fn parse(&self, units: &[UnitText]) -> Result<(Vec<UnitParse>, String), String> {
+        self.seen.borrow_mut().extend(units.iter().cloned());
+        let out = units
+            .iter()
+            .map(|u| match self.parses.iter().find(|p| p.0 == u.text) {
+                Some((_, h, d, p)) => UnitParse { head: h.clone(), dep: d.iter().map(|s| s.to_string()).collect(), pos: p.iter().map(|s| s.to_string()).collect() },
+                None => UnitParse::default(),
+            })
+            .collect();
+        Ok((out, "canned".into()))
+    }
+}
+
+fn syn_cfg() -> Config {
+    Config { streams: vec![Stream::All, Stream::Narration, Stream::Dialogue], smooth: 1, ..Config::default() }
+}
+
+#[test]
+fn syntax_measures_by_hand() {
+    // "the man who came here saw it": saw is the root (5); man ← saw; the ← man; came ← man
+    // (relcl); who ← came; here ← came; it ← saw. Depths: saw 1, man/it 2, the/came 3, who/here 4.
+    let p = Canned {
+        parses: vec![(
+            "the man who came here saw it",
+            vec![1, 5, 3, 1, 3, -1, 5],
+            vec!["det", "nsubj", "nsubj", "relcl", "advmod", "ROOT", "dobj"],
+            vec!["DET", "NOUN", "PRON", "VERB", "ADV", "VERB", "PRON"],
+        )],
+        seen: Default::default(),
+    };
+    let r = analyze_with("the man who came here saw it", &lex(), &cfg(), Some(&p)).unwrap();
+    approx(one(&r, "syntax.depth"), 4.0);
+    // One relative clause: 1 / (1 + 1).
+    approx(one(&r, "syntax.subord_frac"), 0.5);
+    // Root at word 5 of 0..6.
+    approx(one(&r, "syntax.root_pos"), 5.0 / 6.0);
+    // Too few units for the depth-on-length fit: null, not zero.
+    assert_eq!(one(&r, "syntax.depth_resid"), None);
+    assert!(r.version.parser.ends_with("; deps: canned"));
+    assert_eq!(r.resources["deps"], "ok");
+    // The parser saw the unit's own text, with character offsets for each word.
+    let seen = p.seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].words[1], (4, 7));
+}
+
+#[test]
+fn dialogue_and_its_tag_are_parsed_apart_and_short_units_are_skipped() {
+    // The quote (4 words) and the narration after it (3 words) are separate units; the tag "she
+    // said" (2 words) in the second sentence is too short and never sent.
+    let src = "\u{201c}I will go now,\u{201d} she said quietly. \u{201c}Leave the door open,\u{201d} she said.";
+    let p = Canned { parses: vec![], seen: Default::default() };
+    let r = analyze_with(src, &lex(), &syn_cfg(), Some(&p)).unwrap();
+    let texts: Vec<String> = p.seen.borrow().iter().map(|u| u.text.clone()).collect();
+    assert_eq!(texts, vec!["I will go now", "she said quietly", "Leave the door open"]);
+    // Unparseable replies (empty here) give null values, never zero, in the right streams.
+    let d = &r.signals["syntax.depth"].streams;
+    assert_eq!(d["dialogue"].samples.len(), 2);
+    assert_eq!(d["narration"].samples.len(), 1);
+    assert_eq!(d["all"].samples.len(), 3);
+    assert!(d["all"].samples.iter().all(|s| s.value.is_none()));
+}
+
+#[test]
+fn the_parser_sees_text_without_markdown_and_offsets_count_characters() {
+    // Emphasis, a link target, inline HTML and a line break never reach the parser; the offsets
+    // index characters of what it does see, so the accented word counts as one per letter.
+    let src = "The *caf\u{e9}* [owner](https://x.example/a) <span>smiled</span>\nat us.";
+    let p = Canned { parses: vec![], seen: Default::default() };
+    analyze_with(src, &lex(), &syn_cfg(), Some(&p)).unwrap();
+    let seen = p.seen.borrow();
+    assert_eq!(seen.len(), 1);
+    let u = &seen[0];
+    assert_eq!(u.text, "The caf\u{e9} owner smiled at us");
+    let chars: Vec<char> = u.text.chars().collect();
+    let words: Vec<String> = u.words.iter().map(|&(a, b)| chars[a..b].iter().collect()).collect();
+    assert_eq!(words, vec!["The", "caf\u{e9}", "owner", "smiled", "at", "us"]);
+}
+
+#[test]
+fn gaps_are_cleaned_in_their_line_context() {
+    // A '>' mid-line is text, not a blockquote marker; one at a line start is a marker.
+    let src = "a>b\n> c snake_case";
+    let mut g = text::GapCleaner::new(src);
+    // Cleaned alone, the gap ">" would read as a blockquote marker; in its line it is text.
+    assert_eq!(g.gap(1, 2), ">");
+    // The line break and the marker on the next line become one space.
+    assert_eq!(g.gap(3, 6), " ");
+    // An underscore between letters is kept, as the paragraph kept it, so the words stay apart.
+    assert_eq!(g.gap(13, 14), "_");
+    // With Windows line endings the '\r' is not text (a trailing backslash stays a backslash).
+    let crlf = "a \\\r\nb";
+    assert_eq!(text::GapCleaner::new(crlf).gap(1, 5), " \\ ");
+    // A gap starting between '\r' and '\n' still holds the line break.
+    assert_eq!(text::GapCleaner::new("a\r\nb").gap(2, 3), " ");
+}
+
+#[test]
+fn malformed_parses_are_refused() {
+    use super::deps::measure;
+    let p = |h: Vec<i64>| UnitParse { head: h.clone(), dep: vec!["dep".into(); h.len()], pos: vec!["VERB".into(); h.len()] };
+    assert!(measure(&p(vec![-1, 0, 1]), 3).is_some());
+    assert!(measure(&p(vec![-1, 0]), 3).is_none(), "wrong length");
+    assert!(measure(&p(vec![-1, -1, 0]), 3).is_none(), "two roots");
+    assert!(measure(&p(vec![1, 2, 0]), 3).is_none(), "no root (a cycle)");
+    assert!(measure(&p(vec![-1, 2, 1]), 3).is_none(), "a cycle under the root");
+    assert!(measure(&p(vec![-1, 0, 7]), 3).is_none(), "head out of range");
+    assert!(measure(&p(vec![-1]), 1).is_none(), "one word has no position to measure");
+}
+
+#[test]
+fn depth_residual_is_a_least_squares_fit_on_log_length() {
+    // Twelve three-word units of depth 2 and twelve four-word units of depth 3: the fit passes
+    // through both group means exactly, so every residual is 0.
+    let mut src = String::new();
+    let mut parses = Vec::new();
+    for _ in 0..12 {
+        src.push_str("The cat sat. The black cat sat. ");
+    }
+    parses.push(("The cat sat", vec![1, 2, -1], vec!["det", "nsubj", "ROOT"], vec!["DET", "NOUN", "VERB"]));
+    parses.push(("The black cat sat", vec![2, 2, 3, -1], vec!["det", "amod", "nsubj", "ROOT"], vec!["DET", "ADJ", "NOUN", "VERB"]));
+    let p = Canned { parses, seen: Default::default() };
+    let r = analyze_with(&src, &lex(), &cfg(), Some(&p)).unwrap();
+    let v = values(&r, "syntax.depth_resid", "all");
+    assert_eq!(v.len(), 24);
+    for x in v {
+        approx(x, 0.0);
+    }
+    approx(values(&r, "syntax.depth", "all")[1], 3.0);
+}
+
+#[test]
+fn without_a_parser_the_syntax_signals_are_left_out() {
+    let r = analyze("the man who came here saw it", &lex(), &cfg()).unwrap();
+    assert!(!r.signals.contains_key("syntax.depth"));
+    assert!(!r.resources.contains_key("deps"));
 }

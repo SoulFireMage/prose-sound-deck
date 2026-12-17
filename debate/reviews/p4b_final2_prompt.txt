@@ -1,0 +1,6 @@
+Re-check of your final P4b check (debate/reviews/p4b_final_astra.md). RULES (strict): run NO commands; only read files; do NOT open trials/ or assets/; do not quote chapter text. Updated diff: debate/reviews/p4b_diff.txt.
+1. split_at_words now gives every piece itself as head: heads=[(doc[i], j) for j in range(len(orths))]. New scripts/test_deps_spacy.py checks pieces start self-headed and that parsed units (including "1013/1040" alone, where the later piece is the root, "e.g.", "3/4", "don't") form one tree; it passes.
+2. split_at_words finds overlapping words by bisect over word ends (linear overall).
+3. The fingerprint message names streams; the printed label matches the README ("main word right and a verb (or rightly verbless)").
+Tests pass; no unit in the three drafts is unparsed; benchmark unchanged.
+TASK: confirm; numbered list (blocker / should-fix / minor) with file:line, then "Clear to commit" or "Fix first".

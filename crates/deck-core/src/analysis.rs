@@ -10,7 +10,10 @@ use rust_stemmers::{Algorithm, Stemmer};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod deps;
 mod stress;
+
+pub use deps::{parse_units, DepParser, UnitParse, UnitReport, UnitText};
 
 pub const SCHEMA: &str = "prosedeck.analysis/0.1";
 
@@ -101,14 +104,40 @@ struct Ctx<'a> {
     tags: Option<Vec<u8>>,
 }
 
-/// Run the whole P0 analysis.
+/// Run the whole analysis.
 pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String> {
+    analyze_with(src, lex, cfg, None)
+}
+
+/// The analysis, plus the experimental syntax signals (families 7 and 8) when a dependency
+/// parser is given. Without one, those signals are left out of the report.
+pub fn analyze_with(src: &str, lex: &Lexicon, cfg: &Config, parser: Option<&dyn DepParser>) -> Result<Report, String> {
     cfg.validate()?;
     let doc = text::parse(src, cfg.quote_style);
     let info = word_info(&doc, lex, cfg);
     let tags = lex.tagger().map(|t| t.tag_doc(&doc, src));
     let ctx = Ctx { doc: &doc, cfg, info, tags };
 
+    // The dependency parses, when asked for: only the units of at least MIN_WORDS words go to the
+    // parser (shorter ones are never measured).
+    let parsed = match parser {
+        None => None,
+        Some(p) => {
+            let units = deps::units(&doc);
+            let wanted: Vec<usize> = (0..units.len()).filter(|&k| units[k].words.len() >= deps::MIN_WORDS).collect();
+            let mut gaps = text::GapCleaner::new(src);
+            let texts: Vec<UnitText> = wanted.iter().map(|&k| deps::unit_text(&mut gaps, &doc, &units[k])).collect();
+            let (parses, name) = p.parse(&texts)?;
+            if parses.len() != texts.len() {
+                return Err(format!("the dependency parser returned {} parses for {} units", parses.len(), texts.len()));
+            }
+            let mut measured: Vec<Option<deps::Measured>> = (0..units.len()).map(|_| None).collect();
+            for (&k, parse) in wanted.iter().zip(&parses) {
+                measured[k] = deps::measure(parse, units[k].words.len());
+            }
+            Some((units, measured, name))
+        }
+    };
     let mut signals: BTreeMap<&'static str, SignalOut> = BTreeMap::new();
     let mut put = |id: &'static str, stream: Stream, series: Series| {
         let meta = catalogue::meta(id).expect("signal in catalogue");
@@ -138,6 +167,11 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
         for (id, series) in stress::stress(&ctx, stream) {
             put(id, stream, series);
         }
+        if let Some((units, measured, _)) = &parsed {
+            for (id, series) in deps::syntax(&doc, units, measured, stream, cfg.smooth) {
+                put(id, stream, series);
+            }
+        }
         if stream == Stream::All {
             for (id, series) in page(&ctx) {
                 put(id, stream, series);
@@ -153,6 +187,9 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
         for m in catalogue::CATALOGUE.iter().filter(|m| m.needs == "pos") {
             signals.insert(m.id, SignalOut { meta: m, unavailable: Some("resource_unavailable"), streams: BTreeMap::new() });
         }
+    }
+    if parsed.is_some() {
+        resources.insert("deps", "ok");
     }
     if lex.has_concreteness() {
         resources.insert("concreteness", "ok");
@@ -183,9 +220,15 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
             schema: SCHEMA,
             engine: env!("CARGO_PKG_VERSION"),
             assets: lex.hashes.clone(),
-            parser: match (ctx.tags.is_some(), lex.tagger()) {
-                (true, Some(t)) => format!("pos-perceptron/1 ({})", t.source()),
-                _ => "none (tier 1 only)".into(),
+            parser: {
+                let pos = match (ctx.tags.is_some(), lex.tagger()) {
+                    (true, Some(t)) => format!("pos-perceptron/1 ({})", t.source()),
+                    _ => "none (tier 1 only)".into(),
+                };
+                match &parsed {
+                    Some((_, _, name)) => format!("{pos}; deps: {name}"),
+                    None => pos,
+                }
             },
             config_hash: crate::lexicon::short_hash(&cfg.analysis_key()),
         },

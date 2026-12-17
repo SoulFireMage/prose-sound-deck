@@ -53,6 +53,7 @@ const fn m(
 const W: &str = "word window (window_words, window_stride)";
 const P: &str = "passage window (passage_words)";
 const ANY: &str = "all, narration, dialogue";
+const U: &str = "parse unit (a sentence's narration or dialogue part)";
 
 pub const CATALOGUE: &[SignalMeta] = &[
     m("sound.stop_frac", "1 consonant texture", "fraction", Some(0.0), Some(1.0), "more stops and affricates (P B T D K G CH JH)", W, "consonant phonemes", ANY, "Stops and affricates as a share of all consonants."),
@@ -121,6 +122,30 @@ pub const CATALOGUE: &[SignalMeta] = &[
         tier: 2,
         status: "experimental",
         ..m("orn.manner_adv_density", "13 ornament", "per 100 content words", Some(0.0), None, "more manner adverbs (slowly, softly)", P, "content words", ANY, "Adverbs ending in -ly, other than sentence, degree and time adverbs (really, finally, only…), per 100 content words. Needs the POS model.")
+    },
+    SignalMeta {
+        needs: "deps",
+        tier: 3,
+        status: "experimental",
+        ..m("syntax.depth", "7 syntactic depth", "levels", Some(1.0), None, "more deeply nested sentences", U, "words", ANY, "Depth of the dependency tree: the main word (the root, usually the main verb) is level 1. Measured per unit: a sentence's narration or dialogue part, parsed apart; units under 3 words are skipped. Needs a dependency parser (deck analyze --deps-python with --deps-script, experimental).")
+    },
+    SignalMeta {
+        needs: "deps",
+        tier: 3,
+        status: "experimental",
+        ..m("syntax.depth_resid", "7 syntactic depth", "levels", None, None, "deeper than usual for the unit's length", U, "words", ANY, "syntax.depth minus the depth predicted from the unit's length (least squares of depth on ln(words), fitted on this document's parsed units in the stream; null with under 10 parsed units, or when they are all one length). Needs a dependency parser.")
+    },
+    SignalMeta {
+        needs: "deps",
+        tier: 3,
+        status: "experimental",
+        ..m("syntax.subord_frac", "7 syntactic depth", "fraction", Some(0.0), Some(1.0), "more subordinate clauses", U, "clauses", ANY, "Subordinate clauses (advcl, ccomp, csubj, csubjpass, acl, relcl; not xcomp) as a share of all clauses: 1 + subordinate + coordinated verb clauses (conj between verbs or auxiliaries). Needs a dependency parser.")
+    },
+    SignalMeta {
+        needs: "deps",
+        tier: 3,
+        status: "experimental",
+        ..m("syntax.root_pos", "8 root position", "position", Some(0.0), Some(1.0), "the main verb comes later in the unit", U, "words", ANY, "Where the main verb (the dependency root) falls: 0 = first word, 1 = last. Null when the root is not a verb or auxiliary. Needs a dependency parser.")
     },
     m("page.dialogue_frac", "14 page air", "fraction", Some(0.0), Some(1.0), "more of the text is dialogue", P, "words", "all", "Share of words inside quotation marks."),
     m("page.para_words", "14 page air", "words", Some(1.0), None, "longer paragraphs, less white space", "paragraph", "words", "all", "Words per paragraph."),

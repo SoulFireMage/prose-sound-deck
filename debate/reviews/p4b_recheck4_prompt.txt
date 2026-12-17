@@ -1,0 +1,8 @@
+Fourth re-check of P4b of Prose Sound Deck, after fixes for your third re-check (debate/reviews/p4b_recheck3_astra.md). Updated full diff: debate/reviews/p4b_diff.txt. RULES (strict): run NO commands; only read files; do NOT open anything under trials/ or assets/; do not quote chapter text.
+
+By your numbering:
+1 and 3. GapCleaner::new precomputes lines_with_offsets(src) once (the same ranges paragraphs were built from, '\r' excluded); gap(s, e) finds the first line ending at or after s and the last starting at or before e by partition_point, caches cleaned characters per (first line, last line), and slices the gap by partition_point on offsets.
+2. The test now uses "a>b" (gap(1,2) == ">"), and adds a CRLF case: a trailing backslash before "\r\n" stays a backslash.
+All tests and clippy pass; the benchmark re-prepares to the same units and scores.
+
+TASK: confirm, and look for anything these broke (index edge cases: gaps at the very start or end of the source, a gap inside the BOM, s or e falling between '\r' and '\n'). Numbered list, most severe first (blocker / should-fix / minor), file:line, then one line: "Clear to commit" or "Fix first".

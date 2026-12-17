@@ -13,7 +13,7 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 | **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
 | **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built**; fiction benchmark run, fiction-trained model optional and non-commercial (see below) |
 | **P3** | Review mode (in the desktop app), profile and curve targets | **Built**: targets, review mode, the judge, `deck apply` and the review screen |
-| **P4** | Experiments: stress rhythm (family 4), spaCy sentence structure (families 7 and 8) | **In progress**: stress rhythm built (experimental) |
+| **P4** | Experiments: stress rhythm (family 4), spaCy sentence structure (families 7 and 8) | **Built** (experimental): stress rhythm; syntax signals from a pinned spaCy subprocess, with a fiction benchmark. No native parser yet (see below) |
 | Later | Local web viewer (`deck serve`) | Deferred |
 
 The core crate makes no network, LLM or file calls: analysis, transforms, planning, prompts and the score gate are deterministic. Only `deck-mix` talks to a model.
@@ -107,15 +107,16 @@ The `document` block of the output lists the most frequent **guessed** pronuncia
 | Parallelism (P2, POS) | `syntax.pos_parallel`: how alike a sentence's opening word-class pattern is to the previous one's | sentence |
 | Rhetorical echo (P2, experimental) | `echo.anaphora` `echo.epistrophe`: shared opening or closing words with the previous sentence | sentence |
 | Ornament (P2, POS) | `orn.adj_density` `orn.adv_density` `orn.manner_adv_density` (experimental): per 100 content words | passage |
+| Sentence structure (P4, experimental, needs spaCy) | `syntax.depth` `syntax.depth_resid` `syntax.subord_frac` `syntax.root_pos` | parse unit (a sentence's narration or dialogue part) |
 | Stress rhythm (P4, experimental) | `stress.npvi` (how uneven the gaps between stressed syllables are) `stress.ac2` (two-syllable beat) `stress.ac3` (three-syllable beat) | disjoint 30-syllable window |
 
-`deck signals` gives the exact definition of each. Signals are computed for three **streams**: `all`, `narration` and `dialogue`. Filtered streams never bridge excluded text unless `stream_bridge = true`.
+`deck signals` gives the exact definition of each. Signals are computed for three **streams**: `all`, `narration` and `dialogue`. Filtered streams never bridge excluded text unless `stream_bridge = true`. Without bridging, no sample spans excluded text, though smoothing, profile statistics and the app's outlier steps still treat a scene's samples as neighbours (see the stress section).
 
 ### Stress rhythm (P4, experimental)
 
 Each syllable gets a prominence from the dictionary's stress marks: in a content word, primary stress 1, secondary 0.5, unstressed 0. A one-syllable function word (*the, of, and*) counts as unstressed, and a longer one (*about, into*) 0.5 on its main stress and 0 elsewhere. Pronunciations come from the usual chain, so a word outside the dictionary may have a guessed stress (the coverage says so). Names keep their stress, unlike in the sound-recurrence signals: a name is part of the rhythm.
 
-Windows are disjoint and made of whole words, up to 30 syllables (`stress_window_syllables`; a single longer word is a window of its own); the last window of a stretch is kept if it holds at least half that. A number or other word with no pronunciation breaks the run, as do scenes and excluded material, and smoothing never averages across a break. In each window, `stress.ac2` and `stress.ac3` are the autocorrelation of the prominence sequence two and three syllables apart (null for a flat window, or one shorter than the lag plus two), and `stress.npvi` is the normalised pairwise variability of the gaps between beats (syllables of 0.5 or more): 0 for a perfectly even beat, null with fewer than three gaps.
+Windows are disjoint and made of whole words, up to 30 syllables (`stress_window_syllables`; a single longer word is a window of its own); the last window of a stretch is kept if it holds at least half that. A number or other word with no pronunciation breaks the run, as do scenes and (unless `stream_bridge = true`) excluded material, and smoothing never averages across a break. In each window, `stress.ac2` and `stress.ac3` are the autocorrelation of the prominence sequence two and three syllables apart (null for a flat window, or one shorter than the lag plus two), and `stress.npvi` is the normalised pairwise variability of the gaps between beats (syllables of 0.5 or more): 0 for a perfectly even beat, null with fewer than three gaps.
 
 Like every experimental signal, these are measured only: they cannot be mix targets yet. Unlike the P2 experimental signals, the P4 ones are also left out of the mixer's collateral-drift checks, so they never veto a rewrite.
 
@@ -130,6 +131,38 @@ A sanity check, using text written for it and one of the author's chapters in th
 | Chapter prose, narration (three drafts) | 51–55 | −0.09 to −0.04 | −0.03 to 0.00 |
 
 On these samples the measures tell metre from prose and one metre from another. Whether readers hear the differences *within* prose is not yet shown: the spec keeps them experimental until a blinded reader test (about 30 matched pairs) says they do.
+
+### Sentence structure (P4, experimental)
+
+These need a dependency parser, which deck does not ship. Point it at a Python that has spaCy 3.8.21 and `en_core_web_sm` 3.8.0 (the pinned versions; `--deps-any-version` accepts others):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install spacy==3.8.21
+.venv\Scripts\python -m spacy download en_core_web_sm-3.8.0 --direct
+deck analyze chapter.md --deps-python .venv\Scripts\python.exe --deps-script scripts\deps_spacy.py
+```
+
+`deck parse chapter.md` (same flags) shows each unit's parse. The script runs locally, offline, in Python's isolated mode; it adds a few seconds per chapter. Without the flags, the four signals are simply left out of the report.
+
+A **unit** is a sentence's narration or its dialogue, parsed apart, so a speech tag (*she said*) is not the root of the line it tags; units under 3 words are skipped. Per unit: `syntax.depth` is the depth of the dependency tree (the main word is level 1); `syntax.depth_resid` is that depth minus the depth expected for the unit's length (least squares of depth on ln(words), fitted on the same document's parsed units in the stream; null under 10 parsed units, or when they are all one length; the spec's fit on a reference profile is not built yet); `syntax.subord_frac` is subordinate clauses (advcl, ccomp, csubj, csubjpass, acl, relcl; not xcomp) over all clauses (1 + subordinate + verbs or auxiliaries joined by `conj`); `syntax.root_pos` is where the main word falls (0 first, 1 last), null when it is not a verb or auxiliary. The parser sees each unit as deck reads it, with Markdown (emphasis, links, HTML) removed. Like the stress signals, they are measured only, and never veto a rewrite.
+
+**Fiction benchmark** (spec §10, in part): the 200 sentences of the POS benchmark, as 201 units, checked in spaCy's own labelling scheme. Every unit got its main word and clause counts checked, but only the first 40 units (628 words) every head; §10 asks for heads on all 200, so that part is still a sample. The checkers saw spaCy's parse while checking, which likely flatters it, so read these as optimistic:
+
+| What the signals read | spaCy against the check |
+|---|---|
+| Main word right and a verb (or rightly verbless) | 89.1% |
+| Whether the main word is a verb (`root_pos` measured or null) | 96.5% |
+| Subordinate clauses, exact count | 82.1% |
+| Verbs joined by `conj`, exact count | 90.5% |
+| `subord_frac`, mean absolute error | 0.051 |
+| `root_pos`, mean absolute error (182 units where both call the main word a verb) | 0.035 |
+| Heads (the 40 fully checked units, 628 words) | 90.1% |
+| `depth` on those 40: exact / mean absolute error / mean signed error | 70% / 0.45 levels / +0.25 |
+
+The commonest errors: clauses run together by commas or *and* rooted at a later clause, clause types confused (an adverbial clause read as a joined verb), and a few fragments. Against a typical spread of about 2–9 levels in depth and 0–0.5 in subordinate share, these errors look small enough for passage-level trends but too large to trust any one sentence; that is a judgement from one chapter, not something this benchmark proves. `scripts/deps_benchmark.py` reruns the benchmark.
+
+**No native parser yet.** The spec builds one only if these signals pass validation, and the parse benchmark is only half of that: whether readers hear the differences is the blinded reader test still to come. Until then spaCy stays an optional, offline experiment.
 
 ### How it works
 - **Preprocessing:** Markdown is removed with an offset map back to the original bytes. The sentence segmenter is fiction-aware: `"Really?" Mara asked.` is one sentence, `"Leave." She sighed.` is two, and interrupted speech, abbreviations and initials are handled. British single-quote dialogue is resolved against apostrophes, in auto mode per paragraph as well.

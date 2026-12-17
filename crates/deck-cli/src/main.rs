@@ -1,6 +1,7 @@
 //! `deck`: the Prose Sound Deck command-line tool.
 
 mod cmds;
+mod deps;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -141,6 +142,25 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Show each unit's dependency parse (experimental; needs a Python with spaCy). A unit is a
+    /// sentence's narration or dialogue part, of at least 3 words.
+    Parse {
+        /// Input file, or - for standard input.
+        input: String,
+        /// A Python with spaCy and en_core_web_sm.
+        #[arg(long)]
+        deps_python: PathBuf,
+        /// The dependency script (scripts/deps_spacy.py).
+        #[arg(long)]
+        deps_script: PathBuf,
+        /// Accept a spaCy or model version other than the pinned one.
+        #[arg(long)]
+        deps_any_version: bool,
+        /// One JSON object per unit: sentence, scene, dialogue flag, byte span, words, heads,
+        /// labels, POS, and the depth, clause counts and root position the signals read.
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply the deterministic transforms (no model calls).
     Transform(cmds::TransformArgs),
     /// Build, list or show reference profiles.
@@ -223,6 +243,16 @@ struct AnalyzeArgs {
     /// Syllables per window for the stress-rhythm signals (default 30).
     #[arg(long)]
     stress_window_syllables: Option<usize>,
+    /// Experimental syntax signals (families 7 and 8): a Python with spaCy and en_core_web_sm.
+    /// Runs --deps-script on the chapter's sentences; nothing is installed or downloaded.
+    #[arg(long, requires = "deps_script")]
+    deps_python: Option<PathBuf>,
+    /// The dependency script for --deps-python (scripts/deps_spacy.py).
+    #[arg(long, requires = "deps_python")]
+    deps_script: Option<PathBuf>,
+    /// Accept a spaCy or model version other than the pinned one.
+    #[arg(long, requires = "deps_python")]
+    deps_any_version: bool,
     /// Keep proper nouns in recurrence, syllable, echo and concreteness signals.
     #[arg(long)]
     include_names: bool,
@@ -288,6 +318,29 @@ fn run() -> Result<()> {
         }
         Cmd::Config => {
             print!("{}", toml::to_string_pretty(&Config::default())?);
+            Ok(())
+        }
+        Cmd::Parse { input, deps_python, deps_script, deps_any_version, json } => {
+            let src = read_input(&input)?;
+            let parser = deps::SpacyParser { python: deps_python, script: deps_script, any_version: deps_any_version };
+            let (units, name) = deck_core::analysis::parse_units(&src, QuoteStyle::Auto, &parser).map_err(anyhow::Error::msg)?;
+            eprintln!("parser: {name}");
+            let mut out = std::io::stdout().lock();
+            for u in &units {
+                if json {
+                    writeln!(out, "{}", serde_json::to_string(u)?)?;
+                } else if u.depth.is_none() {
+                    writeln!(out, "[{}{}] no usable parse ({} words)", u.sentence, if u.dialogue { " dialogue" } else { "" }, u.words.len())?;
+                } else {
+                    let words: Vec<String> = (0..u.words.len())
+                        .map(|k| {
+                            let h = if u.head[k] < 0 { "root".to_string() } else { (u.head[k] + 1).to_string() };
+                            format!("{}:{}/{}<-{}", k + 1, u.words[k], u.dep[k], h)
+                        })
+                        .collect();
+                    writeln!(out, "[{}{}] {}", u.sentence, if u.dialogue { " dialogue" } else { "" }, words.join(" "))?;
+                }
+            }
             Ok(())
         }
         Cmd::Tags { input, json } => {
@@ -465,7 +518,12 @@ fn analyze(a: AnalyzeArgs, lexargs: &LexArgs) -> Result<()> {
 
     let src = read_input(&a.input)?;
     let t1 = Instant::now();
-    let report = deck_core::analyze(&src, &lex, &cfg).map_err(anyhow::Error::msg)?;
+    let parser = match (&a.deps_python, &a.deps_script) {
+        (Some(python), Some(script)) => Some(deps::SpacyParser { python: python.clone(), script: script.clone(), any_version: a.deps_any_version }),
+        _ => None,
+    };
+    let report = deck_core::analyze_with(&src, &lex, &cfg, parser.as_ref().map(|p| p as &dyn deck_core::analysis::DepParser))
+        .map_err(anyhow::Error::msg)?;
     let t_analyse = t1.elapsed();
 
     let text = match a.format {
