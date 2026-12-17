@@ -35,6 +35,7 @@ fn fate(plan: &Plan, island: usize, fate: &str, reason: String) -> IslandFate {
         warnings: Vec::new(),
         moves: BTreeMap::new(),
         words_after: None,
+        span: None,
     }
 }
 

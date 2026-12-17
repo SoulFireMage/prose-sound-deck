@@ -10,8 +10,10 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 |---|---|---|
 | **P0** | Preprocessor, pronunciation chain, Tier 1 signals, `deck analyze` | **Built** |
 | **P1** | Profiles, `compare`, `suggest`, deterministic transforms, one-shot mix mode, `--stdio` | **Built** |
-| P2 | Native POS tagger, more signals, local web viewer | Planned |
-| P3 | Review mode, profile and curve targets | Planned |
+| **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
+| P2 | Native POS tagger, more signals, `correlate` | Planned |
+| P3 | Review mode (in the desktop app), profile and curve targets | Planned |
+| Later | Local web viewer (`deck serve`) | Deferred |
 
 The core crate makes no network, LLM or file calls: analysis, transforms, planning, prompts and the score gate are deterministic. Only `deck-mix` talks to a model.
 
@@ -115,7 +117,7 @@ One JSON request per line on standard input, one JSON response per line out. The
 {"id": 1, "op": "mix", "mode": "oneshot", "text": "…", "preset": {"target": [{"signal": "echo.near", "delta": -1}], "provider": {"name": "anthropic", "model": "claude-opus-5-5"}}}
 ```
 
-Ops: `ping`, `analyze`, `transform`, `mix` (with `"dry_run": true` for an estimate). Responses are `{"id", "ok": true, "result"}` or `{"id", "ok": false, "error"}`.
+Ops: `ping`, `analyze`, `transform`, `mix` (with `"dry_run": true` for an estimate), and for front-ends `signals` (the catalogue), `rules` (transforms with their safety class), `profiles`, `compare` (`{"text", "profile"}`) and `keys` (which providers have a key and where it comes from; never the key). Each island in a mix report carries `span`, its byte range in the output text. Responses are `{"id", "ok": true, "result"}` or `{"id", "ok": false, "error"}`.
 
 ### Where P1 differs from the spec
 
@@ -139,12 +141,31 @@ Chapter 71's GLM draft, with one target: `-r echo.near=-1` (cut nearby repetitio
 
 The repetition does come down, and some edits are real improvements (a repeated word replaced by a pronoun, a stray echo fixed). Others are thesaurus swaps that flatten the voice. That is the risk the spec names: moving a number is not the same as improving the prose. Judging that, chapter by chapter, is the point of the P1 experiment. The first GLM attempt (before the reasoning headroom fix) was cut off at the token limit on both calls, cost $0.05 and changed nothing.
 
+## The desktop app
+
+`gui/ProseDeck` is a WPF app (.NET 10, Windows 11) that drives the engine through `deck --stdio`. Build the engine first, then:
+
+```powershell
+cargo build --release
+dotnet run --project gui/ProseDeck -- path\to\chapter.md
+```
+
+It finds `deck.exe` next to itself, under `target/release` or `target/debug`, or at `PROSEDECK_ENGINE`. Open a chapter (or drop one on the window) and pick a signal on the left:
+
+- **Waveform.** The signal across the chapter: raw windows as dots, the smoothed line, this chapter's median (dashed) and usual range (shaded). Click the plot to jump to that passage; *Next outlier* walks the passages outside the usual range.
+- **Heat-map.** The manuscript is shaded where the selected signal runs low (blue) or high (orange) for this chapter.
+- **Mixer.** Move the slider to set a target for the signal (in deviations of this chapter; several signals can have targets at once), tick the free transforms you want, choose a provider and model, then *Transform* (free), *Estimate* (free, shows the plan and cost) or *Mix*. Mix asks before spending.
+- **Result.** The result's waveform is drawn over the original, changed paragraphs have a green margin bar and show the original on hover, and *Show original* flips back. *Keep result* replaces the text on screen (then *Save as…*); *Discard* drops it. The panel lists each passage sent to the model with what happened to it; click one to jump there.
+
+Settings (provider, model, prices, ticked rules) are kept in `~/.prosedeck/gui.json`. Keys stay in `keys.toml` and never pass through the app.
+
 ## Layout
 
 ```
 crates/deck-core   analysis, transforms, profiles, mix planning and the score gate (no I/O)
 crates/deck-mix    model providers, reply cache and the one-shot run
 crates/deck-cli    the `deck` binary
+gui/ProseDeck      the Windows desktop app (WPF, talks to `deck --stdio`)
 examples/          an example mix preset
 scripts/           asset download
 spec_v2.md         the specification

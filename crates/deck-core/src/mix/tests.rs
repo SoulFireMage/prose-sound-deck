@@ -279,3 +279,28 @@ fn a_second_opener_keeps_the_first_quotation() {
     let new = "“Hallucinated.\n\n“Original.";
     assert_ne!(quoted(&d(old), old), quoted(&d(new), new));
 }
+
+#[test]
+fn every_island_has_a_span_even_when_not_sent() {
+    let mut pr = preset(1.0);
+    pr.mix.max_islands = 1;
+    let p = plan(CHAPTER, &mini(), &Config::default(), &pr).unwrap();
+    assert_eq!(p.dropped.len(), 1);
+    let report = p.report(&mini(), &BTreeMap::new(), Vec::new(), Vec::new(), true);
+    let dropped = report.islands.iter().find(|f| f.fate == "not_sent").unwrap();
+    let [a, b] = dropped.span.expect("a dropped island has a span");
+    // The span covers that paragraph of the output text.
+    let out = p.assemble(&BTreeMap::new()).0;
+    let para = &out[a..b];
+    assert!(para.starts_with("The rain fell.") || para.starts_with("It was 5 miles."), "{para:?}");
+}
+
+#[test]
+fn a_partly_priced_run_has_an_unknown_total() {
+    let p = plan_for(1.0); // the test preset has no prices
+    let call = |cost: Option<f64>| CallLog { batch: 0, round: 0, ok: true, cached: false, in_tokens: 100, out_tokens: 50, cost, error: None, reply_problems: BTreeMap::new() };
+    let both = p.report(&mini(), &BTreeMap::new(), Vec::new(), vec![call(Some(0.01)), call(Some(0.02))], false);
+    assert_eq!(both.actual.cost, Some(0.03));
+    let partial = p.report(&mini(), &BTreeMap::new(), Vec::new(), vec![call(Some(0.01)), call(None)], false);
+    assert_eq!(partial.actual.cost, None, "an unpriced billed call makes the total unknown");
+}

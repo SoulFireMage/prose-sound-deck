@@ -1,0 +1,11 @@
+You are reviewing part of phase P2 of the Prose Sound Deck, a Rust engine plus a new Windows desktop app, in the current folder (C:\ProseStylist). Do not read the trials/ or assets/ folders, or anything under gui/ProseDeck/bin or gui/ProseDeck/obj. Do not modify any files and do not run commands that change anything: this is a read-only review. Read files only.
+
+P2 so far adds:
+- Engine (Rust): new `--stdio` ops `signals`, `rules`, `profiles`, `compare`, `keys` in crates/deck-cli/src/cmds.rs, and a `span` field on each island in the mix report (crates/deck-core/src/mix.rs, `report()`): the island's UTF-8 byte range in the output text. Run `git diff` mentally by comparing with the spec; the changed areas are small.
+- gui/ProseDeck: a WPF app (.NET 10) that starts `deck.exe --stdio` (DeckClient.cs), maps the engine's UTF-8 byte offsets to UTF-16 string indices (Models.cs, OffsetMap), parses analysis reports (Models.cs), draws waveforms with ScottPlot and a heat-mapped manuscript in a RichTextBox (MainWindow.xaml.cs), runs transforms and one-shot mixes, shows a paragraph diff of the result (Support.cs, Diff), and stores preferences in ~/.prosedeck/gui.json (Support.cs, Settings).
+
+FOCUS: gui/ProseDeck/MainWindow.xaml.cs and MainWindow.xaml (heat-map maths, paragraph splitting vs the text on screen, click-to-jump and selection, Keep/Discard/Save flows, the mix confirmation, async re-entrancy while a request is running), and gui/ProseDeck/Support.cs (the paragraph diff and the settings file).
+
+Report concrete defects only: wrong behaviour you can demonstrate with a specific input or state (for example text with emoji, CRLF line endings, a BOM, an empty file, a chapter with no dialogue, an engine that crashes or is missing), deadlocks or hangs, ways the app could lose or silently alter the user's text, show the wrong passage, spend money without asking, or leak an API key. Skip style preferences.
+
+For each finding give: file:line, severity (high / medium / low), the failing input or scenario, and the fix. Rank most severe first. At most 12 findings. End with one line: "VERDICT: ready to commit" or "VERDICT: fix first", naming the findings that block.

@@ -730,7 +730,58 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
             let out = deck_mix::oneshot(text()?, lex, &cfg, &preset, &deck_mix::RunOptions { dry_run })?;
             serde_json::to_value(out).map_err(|e| e.to_string())
         }
-        other => Err(format!("unknown op '{other}' (ping, analyze, transform, mix)")),
+        // For front ends: what can be shown and set, without parsing CLI output.
+        "signals" => serde_json::to_value(deck_core::catalogue::CATALOGUE).map_err(|e| e.to_string()),
+        "rules" => Ok(Value::Array(
+            transform::RULES
+                .iter()
+                .map(|r| json!({"id": r.id, "safety": r.safety, "phase": r.phase, "lexical": r.lexical, "description": r.description, "available": r.phase <= transform::IMPLEMENTED_PHASE}))
+                .collect(),
+        )),
+        "profiles" => {
+            let dir = profiles_dir().map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            // No folder yet means no profiles; any other failure is reported, not hidden.
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Value::Array(out)),
+                Err(e) => return Err(format!("cannot read the profiles folder: {e}")),
+            };
+            let mut names = Vec::new();
+            for e in entries {
+                let e = e.map_err(|e| format!("cannot read the profiles folder: {e}"))?;
+                if let Some(n) = e.file_name().to_str().and_then(|n| n.strip_suffix(".json")) {
+                    names.push(n.to_string());
+                }
+            }
+            names.sort();
+            for n in names {
+                match load_profile(&n) {
+                    Ok(p) => out.push(json!({"name": n, "chapters": p.chapters.len()})),
+                    Err(e) => out.push(json!({"name": n, "chapters": null, "error": e.to_string()})),
+                }
+            }
+            Ok(Value::Array(out))
+        }
+        "compare" => {
+            let name = v["profile"].as_str().ok_or("missing \"profile\"")?;
+            let min_samples = match v.get("min_samples") {
+                None | Some(Value::Null) => 10,
+                Some(x) => x.as_u64().ok_or("\"min_samples\" must be a whole number")? as usize,
+            };
+            let prof = load_profile(name).map_err(|e| e.to_string())?;
+            let r = deck_core::analyze(text()?, lex, &analysis_cfg(&cfg))?;
+            let c = profile::compare(&r, &prof, min_samples)?;
+            serde_json::to_value(c).map_err(|e| e.to_string())
+        }
+        "keys" => {
+            let mut m = serde_json::Map::new();
+            for (name, kind) in [("anthropic", ProviderKind::Anthropic), ("openrouter", ProviderKind::Openrouter), ("openai", ProviderKind::Openai)] {
+                m.insert(name.into(), json!(deck_mix::provider::key_source(kind)));
+            }
+            Ok(Value::Object(m))
+        }
+        other => Err(format!("unknown op '{other}' (ping, analyze, transform, mix, signals, rules, profiles, compare, keys)")),
     }
 }
 

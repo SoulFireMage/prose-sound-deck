@@ -1,0 +1,51 @@
+﻿<Application x:Class="ProseDeck.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             StartupUri="MainWindow.xaml"
+             ThemeMode="Light">
+    <Application.Resources>
+        <ResourceDictionary>
+            <!-- Palette: warm paper for the manuscript, quiet greys for the chrome, one teal accent. -->
+            <Color x:Key="PaperColor">#FBF8F2</Color>
+            <Color x:Key="ChromeColor">#F3F2EF</Color>
+            <Color x:Key="PanelColor">#FFFFFF</Color>
+            <Color x:Key="InkColor">#2B2A28</Color>
+            <Color x:Key="MutedColor">#6E6A63</Color>
+            <Color x:Key="RuleColor">#E3E0DA</Color>
+            <Color x:Key="AccentColor">#1F7A72</Color>
+            <Color x:Key="HighColor">#D9764F</Color>
+            <Color x:Key="LowColor">#3F7FB8</Color>
+            <Color x:Key="KeptColor">#DDEFD9</Color>
+
+            <SolidColorBrush x:Key="PaperBrush" Color="{StaticResource PaperColor}" />
+            <SolidColorBrush x:Key="ChromeBrush" Color="{StaticResource ChromeColor}" />
+            <SolidColorBrush x:Key="PanelBrush" Color="{StaticResource PanelColor}" />
+            <SolidColorBrush x:Key="InkBrush" Color="{StaticResource InkColor}" />
+            <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource MutedColor}" />
+            <SolidColorBrush x:Key="RuleBrush" Color="{StaticResource RuleColor}" />
+            <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+            <SolidColorBrush x:Key="KeptBrush" Color="{StaticResource KeptColor}" />
+
+            <FontFamily x:Key="ProseFont">Georgia, Cambria, Times New Roman</FontFamily>
+            <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI</FontFamily>
+
+            <Style x:Key="SectionTitle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                <Setter Property="Margin" Value="0,14,0,6" />
+            </Style>
+            <Style x:Key="Hint" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="Panel" TargetType="Border">
+                <Setter Property="Background" Value="{StaticResource PanelBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource RuleBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

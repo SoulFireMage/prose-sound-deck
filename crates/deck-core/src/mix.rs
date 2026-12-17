@@ -764,6 +764,9 @@ pub struct IslandFate {
     pub moves: BTreeMap<String, [Option<f64>; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub words_after: Option<usize>,
+    /// Where the island sits in the output text (UTF-8 byte offsets), for front ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span: Option<[usize; 2]>,
 }
 
 impl Plan {
@@ -855,6 +858,7 @@ impl Plan {
                 warnings: Vec::new(),
                 moves: BTreeMap::new(),
                 words_after: None,
+                span: None,
             };
             let members: Vec<usize> = (isl.paras[0]..=isl.paras[1]).collect();
             if rw.keys().copied().collect::<Vec<_>>() != members {
@@ -1354,11 +1358,10 @@ impl Plan {
         }
     }
 
-    /// Assemble the final report for a finished (or dry) run.
     /// Assemble the final report for a finished (or dry) run. `accepted` is what the gate kept;
     /// the final objective uses the same edit cost as the gate.
     pub fn report(&self, lex: &Lexicon, accepted: &BTreeMap<usize, Rewrite>, fates: Vec<IslandFate>, calls: Vec<CallLog>, dry_run: bool) -> MixReport {
-        let (final_text, _) = self.assemble(accepted);
+        let (final_text, spans) = self.assemble(accepted);
         let final_report = self.analyze_text(&final_text, lex);
         let mut actual = Usage::default();
         // Failed calls count too when they were (or may have been) billed.
@@ -1373,11 +1376,21 @@ impl Plan {
             actual.in_tokens += c.in_tokens;
             actual.out_tokens += c.out_tokens;
         }
-        actual.cost = if calls.iter().any(|c| c.cost.is_some()) {
-            Some(round(calls.iter().filter(|c| !c.cached).filter_map(|c| c.cost).sum()))
-        } else {
-            self.price(actual.in_tokens, actual.out_tokens)
-        };
+        // Each uncached call is priced by the provider's reported cost, else by the preset's
+        // prices. If any billed call can be priced neither way, the total is unknown: a partial
+        // sum must never pass for the whole.
+        let mut total = Some(0.0);
+        for c in calls.iter().filter(|c| !c.cached) {
+            let billed = c.ok || c.cost.is_some() || c.in_tokens + c.out_tokens > 0;
+            if !billed {
+                continue;
+            }
+            total = match (total, c.cost.or_else(|| self.price(c.in_tokens, c.out_tokens))) {
+                (Some(t), Some(x)) => Some(t + x),
+                _ => None,
+            };
+        }
+        actual.cost = total.map(round);
         let targets: Vec<TargetReport> = self
             .targets
             .iter()
@@ -1408,7 +1421,12 @@ impl Plan {
                 warnings: Vec::new(),
                 moves: BTreeMap::new(),
                 words_after: None,
+                span: None,
             });
+        }
+        // Every island, sent or not, gets its byte range in the output text.
+        for f in &mut islands {
+            f.span = spans.get(&f.island).copied();
         }
         islands.sort_by_key(|f| f.island);
         let mut objectives = BTreeMap::new();
