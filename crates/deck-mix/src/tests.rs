@@ -393,6 +393,46 @@ fn a_tampered_patch_set_is_refused() {
 }
 
 #[test]
+fn a_zero_cap_sends_nothing_even_at_zero_prices() {
+    // Prices of nothing would make every reservation free: the cap of nothing still holds.
+    struct Never(usize);
+    impl Provider for Never {
+        fn complete(&mut self, _k: &str, _s: &str, _u: &str, _m: usize) -> Result<Completion, CallError> {
+            self.0 += 1;
+            Err(CallError { message: "should not be called".into(), fatal: false, billed: provider::Billed::No })
+        }
+    }
+    let mut p = review_preset();
+    p.mix.max_cost = Some(0.0);
+    p.provider.price_in_per_mtok = Some(0.0);
+    p.provider.price_out_per_mtok = Some(0.0);
+    let mut n = Never(0);
+    let out = review_with(CHAPTER, &lex(), &Config::default(), &p, &RunOptions::default(), Some(&mut n)).unwrap();
+    assert_eq!(n.0, 0);
+    assert!(out.patches.patches.is_empty());
+    assert!(out.patches.warnings.iter().any(|w| w.contains("max_cost is 0")), "{:?}", out.patches.warnings);
+}
+
+#[test]
+fn a_cap_with_prices_of_nothing_sends_nothing() {
+    struct Never(usize);
+    impl Provider for Never {
+        fn complete(&mut self, _k: &str, _s: &str, _u: &str, _m: usize) -> Result<Completion, CallError> {
+            self.0 += 1;
+            Err(CallError { message: "should not be called".into(), fatal: false, billed: provider::Billed::No })
+        }
+    }
+    let mut p = review_preset();
+    p.mix.max_cost = Some(0.01);
+    p.provider.price_in_per_mtok = Some(0.0);
+    p.provider.price_out_per_mtok = Some(0.0);
+    let mut n = Never(0);
+    let out = review_with(CHAPTER, &lex(), &Config::default(), &p, &RunOptions::default(), Some(&mut n)).unwrap();
+    assert_eq!(n.0, 0);
+    assert!(out.patches.warnings.iter().any(|w| w.contains("prices are 0")), "{:?}", out.patches.warnings);
+}
+
+#[test]
 fn cached_replies_are_served_after_the_cap() {
     // A cache that already holds every reply, and a cap of one call: all of them still come back.
     struct Cache(Vec<String>);

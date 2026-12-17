@@ -702,7 +702,14 @@ pub fn apply_cmd(a: ApplyArgs, lexargs: &LexArgs) -> Result<()> {
     let src = read_input(&a.input)?;
     let raw = std::fs::read_to_string(&a.patches).with_context(|| format!("reading {}", a.patches.display()))?;
     let set: deck_core::mix::review::PatchSet = serde_json::from_str(&raw).with_context(|| format!("{} is not a patch set", a.patches.display()))?;
-    let out = deck_core::mix::review::apply(&src, &lex, &cfg, &set, &a.accept).map_err(anyhow::Error::msg)?;
+    let (src, form) = reviewed_form(src, &set.original_hash);
+    let mut out = deck_core::mix::review::apply(&src, &lex, &cfg, &set, &a.accept).map_err(anyhow::Error::msg)?;
+    if form.crlf {
+        out.text = out.text.replace('\n', "\r\n");
+    }
+    if form.bom {
+        out.text.insert(0, '\u{feff}');
+    }
     write_out(a.out.as_deref(), &out.text)?;
     if let Some(r) = &a.report {
         write_out(Some(r), &pretty(&out.report)?)?;
@@ -1208,8 +1215,62 @@ pub fn stdio(lex: &LexArgs, config: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// How a chapter file differs from the text its patches were made from.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct FileForm {
+    /// Line endings "\r\n" in the file, "\n" in the review.
+    pub crlf: bool,
+    /// A byte-order mark in the file, none in the review.
+    pub bom: bool,
+}
+
+/// The desktop app reviews a chapter as .NET reads it: no byte-order mark, line endings "\n". A
+/// file that differs from that only in those ways is the same chapter. Returns the text as
+/// reviewed, and what to restore in the output.
+pub(crate) fn reviewed_form(src: String, original_hash: &str) -> (String, FileForm) {
+    use deck_core::lexicon::short_hash;
+    if short_hash(&src) == original_hash {
+        return (src, FileForm::default());
+    }
+    let bom = src.starts_with('\u{feff}');
+    let body = if bom { &src['\u{feff}'.len_utf8()..] } else { &src[..] };
+    // Only line endings that are all "\r\n" can be restored exactly; mixed ones are not touched
+    // (apply then refuses the chapter as changed).
+    let all_crlf = body.contains("\r\n") && body.matches("\r\n").count() == body.matches('\n').count();
+    for crlf in [false, true] {
+        if crlf && !all_crlf {
+            continue;
+        }
+        let t = if crlf { body.replace("\r\n", "\n") } else { body.to_string() };
+        if (bom || crlf) && short_hash(&t) == original_hash {
+            return (t, FileForm { crlf, bom });
+        }
+    }
+    (src, FileForm::default())
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_windows_copy_of_a_reviewed_chapter_is_the_same_chapter() {
+        use deck_core::lexicon::short_hash;
+        let lf = "One.\n\nTwo.\n";
+        let h = short_hash(lf);
+        let plain = FileForm::default();
+        assert_eq!(reviewed_form("One.\r\n\r\nTwo.\r\n".into(), &h), (lf.to_string(), FileForm { crlf: true, bom: false }));
+        assert_eq!(reviewed_form("\u{feff}One.\n\nTwo.\n".into(), &h), (lf.to_string(), FileForm { crlf: false, bom: true }));
+        assert_eq!(reviewed_form("\u{feff}One.\r\n\r\nTwo.\r\n".into(), &h), (lf.to_string(), FileForm { crlf: true, bom: true }));
+        assert_eq!(reviewed_form(lf.into(), &h), (lf.to_string(), FileForm::default()));
+        // Another chapter stays as it is (apply then refuses it as changed).
+        assert_eq!(reviewed_form("Three.\r\n".into(), &h), ("Three.\r\n".to_string(), FileForm::default()));
+        // Mixed line endings could not be restored exactly: left as they are.
+        let mixed = "One.\r\n\nTwo.\n";
+        assert_eq!(reviewed_form(mixed.into(), &h), (mixed.to_string(), FileForm::default()));
+        // A chapter reviewed with its "\r\n" endings is used as it is.
+        let crlf = "One.\r\nTwo.\r\n";
+        assert_eq!(reviewed_form(crlf.into(), &short_hash(crlf)), (crlf.to_string(), plain));
+    }
 
     #[test]
     fn outputs_never_land_on_inputs_or_each_other() {

@@ -205,7 +205,7 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                    <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
                                 </Grid.RowDefinitions>
                                 <TextBlock Grid.Row="0" Text="Provider" VerticalAlignment="Center" />
                                 <ComboBox x:Name="ProviderBox" Grid.Row="0" Grid.Column="1" Margin="0,2" SelectionChanged="ProviderBox_SelectionChanged">
@@ -233,9 +233,71 @@
                                     <TextBox x:Name="PriceInBox" Margin="0,0,3,0" ToolTip="Price per million input tokens" />
                                     <TextBox x:Name="PriceOutBox" Margin="3,0,0,0" ToolTip="Price per million output tokens" />
                                 </UniformGrid>
-                                <CheckBox x:Name="RepairBox" Grid.Row="6" Grid.ColumnSpan="2" Content="Second try for rejected passages" Margin="0,4,0,0" />
+                                <CheckBox x:Name="RepairBox" Grid.Row="6" Grid.ColumnSpan="2" Content="Second try for rejected passages" Margin="0,4,0,0"
+                                          ToolTip="One-shot mode only: rejected passages get one more attempt with the reasons." />
+                                <CheckBox x:Name="ReviewBox" Grid.Row="7" Grid.ColumnSpan="2" Content="Review mode: choose from several rewrites" Margin="0,4,0,0"
+                                          Checked="ReviewBox_Changed" Unchecked="ReviewBox_Changed"
+                                          ToolTip="Ask for several candidate rewrites of each passage, checked and scored one by one, with a meaning check on the best. Nothing changes until you pick. Costs several times a one-shot mix: use Estimate first." />
+                                <TextBlock x:Name="CandidatesLabel" Grid.Row="8" Text="Candidates" VerticalAlignment="Center" Visibility="Collapsed" />
+                                <ComboBox x:Name="CandidatesBox" Grid.Row="8" Grid.Column="1" Margin="0,2" Visibility="Collapsed"
+                                          ToolTip="Rewrites per passage, each with its own approach (light, balanced, bold, read-aloud, plain, close).">
+                                    <ComboBoxItem Content="2" /><ComboBoxItem Content="3" /><ComboBoxItem Content="4" IsSelected="True" /><ComboBoxItem Content="5" /><ComboBoxItem Content="6" />
+                                </ComboBox>
                             </Grid>
                             <TextBlock x:Name="KeyStatus" Style="{StaticResource Hint}" Margin="0,6,0,0" />
+
+                            <!-- Review: choose patch by patch -->
+                            <StackPanel x:Name="ReviewPanel" Visibility="Collapsed">
+                                <TextBlock Text="REVIEW: CHOOSE PATCHES" Style="{StaticResource SectionTitle}" />
+                                <TextBlock x:Name="ReviewSummary" Style="{StaticResource Hint}" Foreground="{StaticResource InkBrush}" />
+                                <TextBlock Text="Free changes" FontWeight="SemiBold" Margin="0,8,0,2" x:Name="ReviewTransformsTitle" />
+                                <ItemsControl x:Name="ReviewTransformList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding On, Mode=TwoWay}" ToolTip="{Binding Tip}" Margin="0,1" MinHeight="0"
+                                                      AutomationProperties.Name="{Binding Label}">
+                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                                            </CheckBox>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <ItemsControl x:Name="ReviewIslandList" Margin="0,6,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Padding="8,6" CornerRadius="6" Margin="0,3" Background="{Binding Fill}">
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <Button DockPanel.Dock="Right" Content="Show" Padding="6,0" Tag="{Binding}" Click="ReviewShow_Click" Visibility="{Binding CanShow}"
+                                                                ToolTip="Show this passage in the preview" />
+                                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding Note}" Style="{StaticResource Hint}" />
+                                                    <TextBlock Text="{Binding Status}" Visibility="{Binding HasStatus}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                               Foreground="#9A3412" FontSize="12" />
+                                                    <ItemsControl ItemsSource="{Binding Choices}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <RadioButton GroupName="{Binding Group}" IsChecked="{Binding On, Mode=TwoWay}" Margin="0,2" MinHeight="0"
+                                                                             ToolTip="{Binding Tip}" AutomationProperties.Name="{Binding Label}">
+                                                                    <StackPanel>
+                                                                        <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                                                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Hint}" Visibility="{Binding HasDetail}" />
+                                                                    </StackPanel>
+                                                                </RadioButton>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <UniformGrid Columns="2" Margin="0,6,0,0">
+                                    <Button x:Name="SavePatchesBtn" Content="Save patches…" Click="SavePatches_Click" Margin="0,0,3,0"
+                                            ToolTip="Save the review (every candidate) as a patch file, for deck apply or later." />
+                                    <Button x:Name="CloseReviewBtn" Content="Close review" Click="CloseReview_Click" Margin="3,0,0,0" />
+                                </UniformGrid>
+                            </StackPanel>
 
                             <TextBlock x:Name="ReportTitle" Text="LAST RUN" Style="{StaticResource SectionTitle}" Visibility="Collapsed" />
                             <TextBlock x:Name="ReportSummary" Style="{StaticResource Hint}" Foreground="{StaticResource InkBrush}" />

@@ -1,0 +1,11 @@
+Final narrow confirmation of P3c. Your last check is debate/reviews/p3c_confirm3_astra.md (three findings). Neon's last check (debate/reviews/p3c_confirm3_neon.md) said "Clear to commit" with minor notes. Current files: gui/ProseDeck/MainWindow.xaml.cs (OpenFile, IsUtf8, SavePatches, ConfirmDropReview, ShowReview). Full diff: debate/reviews/p3c_diff.txt.
+
+RULES (strict): run NO commands; only read files. Do NOT open trials/ or assets/. Do not quote chapter text.
+
+CHANGES:
+1. OpenFile reads the bytes once; a file that is neither valid UTF-8 nor marked UTF-16 (BOM) is refused with a status ("not UTF-8 text: save it as UTF-8 first"), so no lossy decode is ever shown or saved. The text is decoded from those same bytes (StreamReader with BOM detection). UTF-16 files open but are marked not replayable, and the save offer names the reason (_diskWhy: "saved as UTF-16" or "line endings are mixed").
+2. SavePatches resets _reviewSaved only if the review is still the one it saved.
+3. ShowReview clears _reviewDropped.
+Also: ConfirmDropReview's status says "closed" when the review ended rather than was replaced (Neon note).
+
+TASK: confirm, and check for anything new. Short list, then one line: "Clear to commit" or "Fix first".

@@ -85,6 +85,8 @@ public sealed class Settings
     public string Scope { get; set; } = "flagged";
     public string MaxCost { get; set; } = "0.50";
     public bool Repair { get; set; }
+    public bool Review { get; set; }
+    public int Candidates { get; set; } = 4;
     public bool ConfirmCost { get; set; } = true;
     public Dictionary<string, bool> Rules { get; set; } = [];
     public string? LastFolder { get; set; }
@@ -94,15 +96,20 @@ public sealed class Settings
     /// started in); unset, the engine uses its default, assets/pos.bin.</summary>
     public string? PosModel { get; set; }
 
-    private static string FilePath
+    /// <summary>The app's and the engine's folder (settings, keys, profiles, cache):
+    /// PROSEDECK_HOME, else ~/.prosedeck.</summary>
+    public static string Home
     {
         get
         {
             var home = Environment.GetEnvironmentVariable("PROSEDECK_HOME");
-            if (string.IsNullOrEmpty(home)) home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".prosedeck");
-            return Path.Combine(home, "gui.json");
+            return string.IsNullOrEmpty(home) ? DefaultHome : home;
         }
     }
+
+    public static string DefaultHome => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".prosedeck");
+
+    private static string FilePath => Path.Combine(Home, "gui.json");
 
     public static Settings Load()
     {
@@ -137,5 +144,91 @@ public sealed class Settings
             File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
+    }
+}
+
+/// <summary>Whether two paths name one file or folder: the same volume and file index when both
+/// exist (so a hard link, a symbolic link or a path through a junction counts), else the same full
+/// path.</summary>
+public static class FileIdentity
+{
+    // BY_HANDLE_FILE_INFORMATION: FILETIMEs are pairs of 32-bit fields (no 8-byte alignment).
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public uint CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out ByHandleFileInformation info);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    private const uint ShareAll = 7, OpenExisting = 3, BackupSemantics = 0x02000000;
+
+    /// <summary>(volume, index) of an existing file or folder, following links; null otherwise.</summary>
+    public static (uint, uint, uint)? Id(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path)) return null;
+        // Access 0 reads attributes only; backup semantics opens folders too.
+        using var h = CreateFileW(path, 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        if (h.IsInvalid) return null;
+        return GetFileInformationByHandle(h, out var i) ? (i.VolumeSerialNumber, i.FileIndexHigh, i.FileIndexLow) : null;
+    }
+
+    public static bool Same(string a, string b)
+    {
+        if (string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase)) return true;
+        var (ia, ib) = (Id(a), Id(b));
+        return ia != null && ia == ib;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder path, uint size, uint flags);
+
+    /// <summary>The real location of an existing file or folder, every link and junction on the
+    /// way resolved; null if it cannot be opened.</summary>
+    public static string? FinalPath(string path)
+    {
+        using var h = CreateFileW(path, 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        if (h.IsInvalid) return null;
+        var sb = new System.Text.StringBuilder(1024);
+        var n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+        if (n == 0 || n >= sb.Capacity) return null;
+        var p = sb.ToString();
+        if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) p = @"\\" + p[8..];
+        else if (p.StartsWith(@"\\?\", StringComparison.Ordinal)) p = p[4..];
+        return p;
+    }
+
+    /// <summary>Where a path (existing or new) really is: its nearest existing folder resolved,
+    /// with the rest of the path after it.</summary>
+    private static string Resolved(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var rest = "";
+        for (var d = full; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+        {
+            if ((Directory.Exists(d) || File.Exists(d)) && FinalPath(d) is { } real)
+                return rest.Length == 0 ? real : Path.Combine(real, rest);
+            rest = rest.Length == 0 ? Path.GetFileName(d) : Path.Combine(Path.GetFileName(d), rest);
+        }
+        return full;
+    }
+
+    /// <summary>Whether a path (existing or new) lies inside a folder, at any depth, judged on real
+    /// locations, so links and junctions (to the folder or to anything inside it) count.</summary>
+    public static bool Inside(string path, string folder)
+    {
+        static bool Under(string p, string f)
+        {
+            f = f.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return p.StartsWith(f, StringComparison.OrdinalIgnoreCase) || string.Equals(p + Path.DirectorySeparatorChar, f, StringComparison.OrdinalIgnoreCase);
+        }
+        if (Under(Path.GetFullPath(path), Path.GetFullPath(folder))) return true;
+        return Under(Resolved(path), Resolved(folder));
     }
 }

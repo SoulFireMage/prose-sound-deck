@@ -92,26 +92,43 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        // A free preview takes a moment: wait for it, so the review and result prompts below run.
+        if (_previewing)
+        {
+            e.Cancel = true;
+            SetStatus("Previewing your choices: close again in a moment.");
+            return;
+        }
+        // The review's patches can be saved whatever is running.
+        if (!ConfirmDropReview()) { e.Cancel = true; return; }
         if (_busy &&
-            MessageBox.Show(this, "A run is still in progress; its result will be lost. Close anyway?", "Prose Sound Deck",
+            Ask("A run is still in progress; its result will be lost. Close anyway?", "Prose Sound Deck",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
         {
             e.Cancel = true;
             return;
         }
-        // Ask about each unsaved version by name, the result first.
-        if (_resultText != null && !_busy)
+        // Ask about each unsaved version by name, the result first (also while a run goes on:
+        // what is already on screen is the user's). Saving the result here does not adopt it, so
+        // the text is still asked about.
+        if (_resultText != null)
         {
-            var r = MessageBox.Show(this, "A result is waiting to be kept or discarded.\n\nSave the RESULT to a file before closing?",
+            var shown = _resultText;
+            var r = Ask("A result is waiting to be kept or discarded.\n\nSave the RESULT to a file before closing?",
                 "Prose Sound Deck", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-            if (r == MessageBoxResult.Cancel || (r == MessageBoxResult.Yes && !SaveVersion(result: true))) { e.Cancel = true; return; }
+            // The answer is about the result asked about.
+            if (!ReferenceEquals(_resultText, shown)) { e.Cancel = true; SetStatus("The result changed while you were asked about it: close again to be asked about the new one."); return; }
+            if (r == MessageBoxResult.Cancel || (r == MessageBoxResult.Yes && !SaveVersion(result: true, reviewAsked: true, adopt: false))) { e.Cancel = true; return; }
         }
-        if (_dirty && !_busy)
+        if (_dirty)
         {
-            var r = MessageBox.Show(this, "The text has changes that are not saved.\n\nSave the TEXT to a file before closing?",
+            var r = Ask("The text has changes that are not saved.\n\nSave the TEXT to a file before closing?",
                 "Prose Sound Deck", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
-            if (r == MessageBoxResult.Cancel || (r == MessageBoxResult.Yes && !SaveVersion(result: false))) e.Cancel = true;
+            if (r == MessageBoxResult.Cancel || (r == MessageBoxResult.Yes && !SaveVersion(result: false))) { e.Cancel = true; return; }
         }
+        // Last: a review that arrived while any of those questions was open is asked about too.
+        while (_review != null && !_reviewSaved && !ReferenceEquals(_review, _reviewDropped))
+            if (!ConfirmDropReview()) { e.Cancel = true; return; }
     }
 
     private void Window_Closed(object? sender, EventArgs e)
@@ -159,7 +176,7 @@ public partial class MainWindow : Window
         if (_busy) { SetStatus("Wait for the current run to finish before opening another chapter."); return; }
         var dlg = new OpenFileDialog { Filter = "Text and Markdown|*.md;*.txt;*.markdown|All files|*.*" };
         if (_settings.LastFolder is { } f && Directory.Exists(f)) dlg.InitialDirectory = f;
-        if (dlg.ShowDialog(this) == true) await OpenFile(dlg.FileName);
+        if (Modal(() => dlg.ShowDialog(this)) == true) await OpenFile(dlg.FileName);
     }
 
     private async void Window_Drop(object sender, DragEventArgs e)
@@ -172,19 +189,49 @@ public partial class MainWindow : Window
     {
         if (_busy) return;
         if ((_dirty || _resultText != null) && !ConfirmDiscard()) return;
+        if (!ConfirmDropReview()) return;
         string text;
+        bool replayable;
+        string? why = null;
         try
         {
-            text = File.ReadAllText(path).Replace("\r\n", "\n");
+            // Text that is neither UTF-8 nor marked as UTF-16 would be read with replacement
+            // characters, and saving it would damage the original: refuse it.
+            var bytes = File.ReadAllBytes(path);
+            // Read strictly, from these same bytes (one read): UTF-8 (a byte-order mark allowed),
+            // or UTF-16 marked by its byte-order mark. Anything else (UTF-32, a legacy code page,
+            // damaged UTF-16) would be read with replacement characters, and saving it would
+            // damage the original: refuse it.
+            var utf32 = bytes.Length >= 4 && ((bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0 && bytes[3] == 0) || (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0xFE && bytes[3] == 0xFF));
+            var utf16 = !utf32 && bytes.Length >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF));
+            var raw = utf32 ? null : utf16 ? StrictUtf16(bytes) : StrictUtf8(bytes);
+            if (raw == null)
+            {
+                SetStatus("Could not open the file: it is not UTF-8 (or UTF-16) text. Save it as UTF-8 in your editor first.");
+                return;
+            }
+            // Every line ending becomes "\n" (a lone "\r" too).
+            text = raw.Replace("\r\n", "\n").Replace('\r', '\n');
+            // deck apply reads UTF-8 (with or without a byte-order mark) and takes the file as it
+            // is, or with every line ending "\r\n" (it then restores them); anything else
+            // (another encoding, mixed endings, a lone "\r") it would refuse.
+            var crlf = (raw.Length - raw.Replace("\r\n", "").Length) / 2;
+            var cr = raw.Count(c => c == '\r');
+            replayable = !utf16 && cr == crlf && (crlf == 0 || crlf == raw.Count(c => c == '\n'));
+            if (utf16) why = "it is saved as UTF-16";
+            else if (!replayable) why = "its line endings are mixed";
         }
         catch (Exception ex)
         {
             SetStatus("Could not open the file: " + ex.Message);
             return;
         }
+        EndReview();
         _docGen++;
         _text = text;
         _path = path;
+        _diskReplayable = replayable;
+        _diskWhy = why;
         _settings.LastFolder = Path.GetDirectoryName(path);
         _dirty = false;
         ClearResult();
@@ -199,8 +246,25 @@ public partial class MainWindow : Window
         await Analyse();
     }
 
+    /// <summary>Bytes as UTF-8 (a UTF-8 byte-order mark dropped), or null if they are not valid UTF-8.</summary>
+    private static string? StrictUtf8(byte[] bytes)
+    {
+        var skip = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+        try { return new UTF8Encoding(false, true).GetString(bytes, skip, bytes.Length - skip); }
+        catch (DecoderFallbackException) { return null; }
+    }
+
+    /// <summary>Bytes marked UTF-16 (either order) as text, or null if any of it is not valid UTF-16.</summary>
+    private static string? StrictUtf16(byte[] bytes)
+    {
+        if ((bytes.Length - 2) % 2 != 0) return null;
+        var big = bytes[0] == 0xFE;
+        try { return new UnicodeEncoding(big, false, true).GetString(bytes, 2, bytes.Length - 2); }
+        catch (DecoderFallbackException) { return null; }
+    }
+
     private bool ConfirmDiscard() =>
-        MessageBox.Show(this, "The text on screen has changes that are not saved (or a result is waiting). Open another file anyway?", "Prose Sound Deck",
+        Ask("The text on screen has changes that are not saved (or a result is waiting). Open another file anyway?", "Prose Sound Deck",
             MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
     private async Task Analyse()
@@ -256,9 +320,11 @@ public partial class MainWindow : Window
 
     /// <summary>Save the result (`result`) or the text. Save As passes the version on screen.
     /// Returns false if nothing was saved.</summary>
-    private bool SaveVersion(bool result)
+    private bool SaveVersion(bool result, bool reviewAsked = false, bool adopt = true)
     {
         if (result && _resultText == null) return false;
+        if (result && !ReviewResultCurrent()) return false;
+        if (result && !reviewAsked && !ConfirmDropReview()) return false;
         var text = result ? _resultText! : _text;
         if (text.Length == 0) return false;
         var dlg = new SaveFileDialog
@@ -268,7 +334,8 @@ public partial class MainWindow : Window
             FileName = _path == null ? "chapter.md" : Path.GetFileNameWithoutExtension(_path) + (result ? "-mixed" : "") + Path.GetExtension(_path),
         };
         if (_path != null) dlg.InitialDirectory = Path.GetDirectoryName(_path);
-        if (dlg.ShowDialog(this) != true) return false;
+        if (Modal(() => dlg.ShowDialog(this)) != true) return false;
+        if (result && !ReferenceEquals(text, _resultText)) { SetStatus("The result changed while the dialog was open: save again."); return false; }
         try
         {
             WriteAtomically(dlg.FileName, text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", Environment.NewLine));
@@ -279,8 +346,11 @@ public partial class MainWindow : Window
             return false;
         }
         // Saving the result adopts it: it becomes the document, at its new path.
+        // When closing, the result is written as a copy: the text stays the document, still unsaved.
+        if (result && !adopt) { SetStatus("Saved the result to " + dlg.FileName); return true; }
         if (result) AdoptResult();
         _dirty = false;
+        _diskReplayable = true;
         _path = dlg.FileName;
         DocTitle.Text = Path.GetFileName(dlg.FileName);
         SetStatus((result ? "Saved the result to " : "Saved ") + dlg.FileName);
@@ -745,6 +815,8 @@ public partial class MainWindow : Window
         if (ModelBox.Text.Trim().Length == 0) { problem = "Enter a model name first."; return null; }
         if (ProviderName != "anthropic" && MaxCostBox.Text.Trim().Length > 0 && (!TryNum(PriceInBox.Text, out _) || !TryNum(PriceOutBox.Text, out _)))
         { problem = "A cost cap needs both prices for this provider ($ per million tokens in and out), or clear Max cost."; return null; }
+        if (ProviderName != "anthropic" && TryNum(MaxCostBox.Text, out var zcap) && zcap > 0 && TryNum(PriceInBox.Text, out var zin) && TryNum(PriceOutBox.Text, out var zout) && zin == 0 && zout == 0)
+        { problem = "Prices of 0 would make every call look free, so the cost cap could not stop anything: enter the real prices, or clear Max cost (the app then asks before each run)."; return null; }
         var provider = new JsonObject
         {
             ["name"] = ProviderName,
@@ -761,6 +833,12 @@ public partial class MainWindow : Window
             ["scope"] = (ScopeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "flagged",
             ["repair"] = RepairBox.IsChecked == true ? 1 : 0,
         };
+        if (ReviewMode)
+        {
+            mix["mode"] = "review";
+            mix["candidates"] = Candidates;
+            mix["repair"] = 0;
+        }
         if (TryNum(MaxCostBox.Text, out var cap)) mix["max_cost"] = cap;
         else if (MaxCostBox.Text.Trim().Length > 0) { problem = "Max cost must be a number of 0 or more, e.g. 0.50."; return null; }
         if (ProviderName != "anthropic")
@@ -781,6 +859,7 @@ public partial class MainWindow : Window
     {
         if (!Ready()) return;
         if (!ConfirmReplaceResult()) return;
+        if (!ConfirmDropReview()) return;
         var gen = _docGen;
         await Run("Applying transforms…", async () =>
         {
@@ -796,7 +875,7 @@ public partial class MainWindow : Window
                 : $"Transforms: {total} edits ({string.Join(", ", counts.Select(c => $"{RuleItem.Pretty(c.Rule)} {c.N}"))}). Free, no model used.";
             if (total == 0) { SetStatus(summary); return; }
             ClearReport();
-            await ShowResult(text, summary, gen);
+            if (await ShowResult(text, summary, gen)) EndReview();
         });
     }
 
@@ -805,7 +884,7 @@ public partial class MainWindow : Window
     /// <summary>A new run replaces the result on screen: ask first if one is waiting.</summary>
     private bool ConfirmReplaceResult() =>
         _resultText == null ||
-        MessageBox.Show(this, "A result is waiting to be kept or discarded. Replace it with a new run?", "Prose Sound Deck",
+        Ask("A result is waiting to be kept or discarded. Replace it with a new run?", "Prose Sound Deck",
             MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
 
     private async void Mix_Click(object sender, RoutedEventArgs e)
@@ -813,6 +892,7 @@ public partial class MainWindow : Window
         if (!Ready()) return;
         if (Preset(out var problem) == null) { SetStatus(problem!); return; }
         if (!ConfirmReplaceResult()) return;
+        if (!ConfirmDropReview()) return;
         var cap = MaxCostBox.Text.Trim();
         var priced = ProviderName == "anthropic" || (TryNum(PriceInBox.Text, out _) && TryNum(PriceOutBox.Text, out _));
         var capped = cap.Length > 0;
@@ -826,7 +906,8 @@ public partial class MainWindow : Window
             var what = (ScopeBox.SelectedItem as ComboBoxItem)?.Tag as string == "full"
                 ? "whole scenes"
                 : "the flagged passages (with neighbouring paragraphs as context)";
-            var r = MessageBox.Show(this, $"This sends {what} to {ProviderName} ({ModelBox.Text.Trim()}) and spends money. {spend}\n\nRun the mix? (Estimate shows the expected cost first, free.)",
+            if (ReviewMode) what += $", asking for {Candidates} different rewrites of each plus a meaning check on the best two,";
+            var r = Ask($"This sends {what} to {ProviderName} ({ModelBox.Text.Trim()}) and spends money. {spend}\n\n{(ReviewMode ? "Run the review?" : "Run the mix?")} (Estimate shows the expected cost first, free.)",
                 "Prose Sound Deck", MessageBoxButton.OKCancel, capped && priced ? MessageBoxImage.Question : MessageBoxImage.Warning);
             if (r != MessageBoxResult.OK) return;
         }
@@ -839,6 +920,7 @@ public partial class MainWindow : Window
         var preset = Preset(out var problem);
         if (preset == null) { SetStatus(problem!); return; }
         SaveSettings();
+        if (ReviewMode) { await DoReview(preset, dryRun); return; }
         var gen = _docGen;
         await Run(dryRun ? "Planning the mix…" : "Mixing: waiting for the model (this can take a minute or two)…", async () =>
         {
@@ -854,7 +936,8 @@ public partial class MainWindow : Window
                 return;
             }
             var kept = rep["islands"]!.AsArray().Count(f => f!["fate"]!.GetValue<string>() is "kept" or "repaired");
-            if (await ShowResult(text, ResultSummary(rep), gen)) ShowReport(rep, text, dryRun);
+            // The one-shot result replaces an open review's preview, once it is shown.
+            if (await ShowResult(text, ResultSummary(rep), gen)) { EndReview(); ShowReport(rep, text, dryRun); }
             if (kept == 0) SetStatus("The mix kept nothing: every rewrite was rejected (see Last run).");
         });
     }
@@ -923,10 +1006,10 @@ public partial class MainWindow : Window
 
     /// <summary>Analyse a result, then show it. Nothing is shown (and false returned) if the
     /// analysis fails or the document changed meanwhile.</summary>
-    private async Task<bool> ShowResult(string text, string summary, int gen)
+    private async Task<bool> ShowResult(string text, string summary, int gen, Func<bool>? still = null)
     {
         var signals = await AnalyseText(text);
-        if (gen != _docGen) return false;
+        if (gen != _docGen || still?.Invoke() == false) return false;
         _resultText = text;
         _resultSignals = signals;
         // Which paragraphs changed (paragraph-level alignment).
@@ -947,6 +1030,7 @@ public partial class MainWindow : Window
     private void KeepResult_Click(object sender, RoutedEventArgs e)
     {
         if (_resultText == null || _busy) return;
+        if (!ReviewResultCurrent() || !ConfirmDropReview()) return;
         AdoptResult();
         _dirty = true;
         DocTitle.Text = (_path != null ? Path.GetFileName(_path) : "Untitled") + " (changed, not saved)";
@@ -957,6 +1041,7 @@ public partial class MainWindow : Window
     /// shown at once (whatever "Show original" was set to).</summary>
     private void AdoptResult()
     {
+        EndReview();
         _docGen++;
         _text = _resultText!;
         _signals = _resultSignals ?? [];
@@ -970,6 +1055,12 @@ public partial class MainWindow : Window
     private void DiscardResult_Click(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
+        // In a review, the result is its preview: discarding it closes the review.
+        if (_review != null)
+        {
+            if (!ConfirmDropReview()) return;
+            EndReview();
+        }
         ClearResult();
         ClearReport();
         Render();
@@ -991,6 +1082,408 @@ public partial class MainWindow : Window
         _originalParas = [];
         ResultBar.Visibility = Visibility.Collapsed;
         LegendKept.Visibility = Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Review: several candidates per passage, chosen one by one
+    // ------------------------------------------------------------------------------------------
+
+    private JsonNode? _review;          // the patch set (deck-patches/1)
+    private string _reviewText = "";    // the text it was made for
+    private int _reviewGen = -1;
+    private bool _reviewSaved;
+    private bool _previewQueued, _previewAgain, _buildingReview, _previewing;
+    /// <summary>Bumped on every change of choice; the result on screen is the preview of
+    /// revision _shownRev, and only a preview of the latest may be kept or saved.</summary>
+    private int _choiceRev, _shownRev = -1, _previewEpoch, _queuedEpoch;
+    /// <summary>The review the user chose not to save (asked once when closing).</summary>
+    private JsonNode? _reviewDropped;
+    /// <summary>Whether the file on disk holds the text in a form deck apply accepts.</summary>
+    private bool _diskReplayable = true;
+    private string? _diskWhy;
+
+    private int _modal;
+
+    /// <summary>Runs a dialog. Its message loop would otherwise run a queued preview in the
+    /// middle of the handler that opened it; the preview waits until the dialog closes.</summary>
+    private T Modal<T>(Func<T> show)
+    {
+        _modal++;
+        try { return show(); }
+        finally
+        {
+            _modal--;
+            if (_modal == 0 && _previewAgain && _review != null && !_busy) { _previewAgain = false; QueuePreview(); }
+        }
+    }
+
+    private MessageBoxResult Ask(string text, string caption, MessageBoxButton buttons, MessageBoxImage icon) =>
+        Modal(() => MessageBox.Show(this, text, caption, buttons, icon));
+
+    private void ChoiceChanged()
+    {
+        if (_buildingReview) return;
+        _choiceRev++;
+        foreach (var isl in _reviewIslands) isl.Status = "";
+        QueuePreview();
+    }
+
+    /// <summary>In a review, the result on screen must be the preview of the current choices.</summary>
+    private bool ReviewResultCurrent()
+    {
+        if (_review == null || _shownRev == _choiceRev) return true;
+        SetStatus("The preview is catching up with your latest choice: try again in a moment.");
+        if (!_busy) QueuePreview();
+        return false;
+    }
+    private List<ReviewIsland> _reviewIslands = [];
+    private List<ReviewTransform> _reviewTransforms = [];
+
+    private bool ReviewMode => ReviewBox.IsChecked == true;
+    private int Candidates => int.TryParse((CandidatesBox.SelectedItem as ComboBoxItem)?.Content as string, out var n) ? Math.Clamp(n, 1, 6) : 4;
+
+    private void ReviewBox_Changed(object sender, RoutedEventArgs e)
+    {
+        var on = ReviewMode;
+        CandidatesLabel.Visibility = CandidatesBox.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        RepairBox.IsEnabled = !on;
+        MixBtn.Content = on ? "Review" : "Mix";
+        MixBtn.ToolTip = on
+            ? "Transforms, then several candidate rewrites of each passage that misses the targets, for you to choose from."
+            : "Transforms, then one model pass on the paragraphs that miss the targets.";
+    }
+
+    private async Task DoReview(JsonObject preset, bool dryRun)
+    {
+        var gen = _docGen;
+        var text = BaseText;
+        var installed = false;
+        await Run(dryRun ? "Planning the review…" : "Reviewing: asking for several rewrites of each passage (this can take several minutes)…", async () =>
+        {
+            var res = await _deck!.Request("mix", new JsonObject { ["text"] = text, ["preset"] = preset, ["dry_run"] = dryRun },
+                dryRun ? null : TimeSpan.FromMinutes(45));
+            if (gen != _docGen) return;
+            if (dryRun)
+            {
+                ClearReport();
+                ReportTitle.Visibility = Visibility.Visible;
+                ReportTitle.Text = "ESTIMATE (REVIEW)";
+                var est = res!["estimate"];
+                var sb = new StringBuilder($"{est?["calls"]} call(s) at most ({Candidates} rewrites per batch, plus meaning checks), about {est?["in_tokens"]} tokens in and {est?["out_tokens"]} out, roughly {Money(est?["cost"])} before reasoning tokens.");
+                foreach (var w in res["patches"]?["warnings"]?.AsArray() ?? []) sb.Append("\n⚠ " + w);
+                ReportSummary.Text = sb.ToString();
+                SetStatus("Estimate ready (see the panel on the right). Nothing was sent to a model.");
+                return;
+            }
+            ShowReview(res!, text, gen);
+            installed = true;
+        });
+        if (installed && _review != null && _reviewGen == _docGen) QueuePreview();
+    }
+
+    private void ShowReview(JsonNode res, string text, int gen)
+    {
+        ClearResult();
+        ClearReport();
+        Render();
+        _review = res["patches"]!.DeepClone();
+        _reviewText = text;
+        _reviewGen = gen;
+        _choiceRev++;
+        _previewAgain = false; // work queued for the review this one replaces
+        _reviewDropped = null;
+        _buildingReview = true;
+        try
+        {
+            var set = _review;
+            _reviewTransforms = (set["transforms"]?.AsArray() ?? [])
+                .Select(t => new ReviewTransform
+                {
+                    Rule = t!["rule"]!.GetValue<string>(),
+                    Label = $"{RuleItem.Pretty(t["rule"]!.GetValue<string>())} ({t["edits"]} edit{(t["edits"]!.GetValue<int>() == 1 ? "" : "s")})",
+                    Tip = NullIfEmpty(string.Join("\n", (t["examples"]?.AsArray() ?? []).Select(x => $"{Shorten(x![0]!.GetValue<string>(), 60)}  →  {Shorten(x[1]!.GetValue<string>(), 60)}"))),
+                    On = true,
+                    Changed = ChoiceChanged,
+                })
+                .ToList();
+            var patches = (set["patches"]?.AsArray() ?? []).Select(p => p!).ToList();
+            var rejected = (set["rejected"]?.AsArray() ?? []).Select(r => r!).ToList();
+            var numbers = patches.Select(p => p["island"]!.GetValue<int>()).Concat(rejected.Select(r => r["island"]!.GetValue<int>())).Distinct().Order();
+            _reviewIslands = [];
+            foreach (var n in numbers)
+            {
+                var ps = patches.Where(p => p["island"]!.GetValue<int>() == n).OrderBy(p => p["rank"]!.GetValue<int>()).ToList();
+                var rj = rejected.Where(r => r["island"]!.GetValue<int>() == n).ToList();
+                var group = $"island{n}";
+                var choices = new List<ReviewChoice>
+                {
+                    new() { Group = group, Label = "Keep the original", Tip = "Leave this passage as it is.", Changed = ChoiceChanged },
+                };
+                foreach (var p in ps)
+                {
+                    var judge = p["judge"];
+                    string verdict = judge == null ? "not checked by the judge"
+                        : judge["keeps_meaning"]?.GetValue<bool>() == true ? "judge: meaning kept"
+                        : "judge: " + string.Join("; ", (judge["issues"]?.AsArray() ?? []).Select(i => $"{i!["kind"]} ({i["note"]})").DefaultIfEmpty("meaning changed"));
+                    var warnings = (p["warnings"]?.AsArray() ?? []).Select(w => "note: " + w).ToList();
+                    choices.Add(new ReviewChoice
+                    {
+                        Id = p["id"]!.GetValue<string>(),
+                        Group = group,
+                        Label = $"{p["id"]} · {p["approach"]} · score {Analysis.Num(p["objective_delta"]) ?? 0:+0.000;-0.000;0.000}",
+                        Detail = string.Join("\n", warnings.Prepend(verdict)),
+                        Tip = Shorten(p["replacement"]!.GetValue<string>(), 1500),
+                        Replacement = p["replacement"]!.GetValue<string>(),
+                        Refused = judge != null && judge["keeps_meaning"]?.GetValue<bool>() != true,
+                        Changed = ChoiceChanged,
+                    });
+                }
+                // The best candidate the judge did not object to; else the original.
+                (choices.Skip(1).FirstOrDefault(c => !c.Refused) ?? choices[0]).SetQuietly(true);
+                var first = ps.FirstOrDefault();
+                var paras = first?["paras"]?.AsArray();
+                var where = paras != null ? $" (¶{paras[0]}–{paras[1]})" : "";
+                var note = ps.Count == 0
+                    ? "No candidate passed the checks; the original stays."
+                    : $"{ps.Count} candidate{(ps.Count == 1 ? "" : "s")}, best first (a lower score is better)";
+                if (rj.Count > 0)
+                {
+                    note += $" · {rj.Count} refused by the checks";
+                    if (ps.Count == 0)
+                        note += ":\n" + string.Join("\n", rj.Select(r => $"{r["approach"]}: {string.Join("; ", (r["reasons"]?.AsArray() ?? []).Select(x => x!.GetValue<string>()))}"));
+                }
+                _reviewIslands.Add(new ReviewIsland
+                {
+                    Number = n,
+                    Title = $"Passage {n}{where}",
+                    Note = note,
+                    Fill = ps.Count == 0 ? new SolidColorBrush(Color.FromRgb(0xF6, 0xE3, 0xDC)) : new SolidColorBrush(Color.FromRgb(0xEE, 0xEC, 0xE7)),
+                    Choices = choices,
+                    Expected = first?["expected"]?.GetValue<string>(),
+                });
+            }
+            // A review with no candidates holds nothing paid for.
+            _reviewSaved = patches.Count == 0;
+            ReviewTransformList.ItemsSource = _reviewTransforms;
+            ReviewTransformsTitle.Visibility = _reviewTransforms.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ReviewIslandList.ItemsSource = _reviewIslands;
+            var act = res["actual"];
+            var cost = act?["calls"]?.GetValue<int>() == 0 && act?["cost"] == null ? "$0.000" : Money(act?["cost"]);
+            var sb = new StringBuilder($"{act?["calls"]} call(s) ({act?["cached"]} from cache), cost {cost}. Pick a rewrite for each passage (or keep the original); the text previews your choice at once, free.");
+            foreach (var w in set["warnings"]?.AsArray() ?? []) sb.Append("\n⚠ " + w);
+            ReviewSummary.Text = sb.ToString();
+            ReviewPanel.Visibility = Visibility.Visible;
+            SetStatus($"Review ready: {patches.Count} candidate rewrites for {_reviewIslands.Count} passages. Choose on the right; Keep result when it reads right.");
+        }
+        finally { _buildingReview = false; }
+    }
+
+    private static string? NullIfEmpty(string s) => s.Length == 0 ? null : s;
+
+    private static string Shorten(string s, int n) => s.Length <= n ? s : s[..n] + "…";
+
+    /// <summary>Preview the current choices once the clicks settle (one radio click changes two
+    /// choices).</summary>
+    private void QueuePreview()
+    {
+        // A callback queued before a failure does nothing, so it does not block a new one.
+        if (_buildingReview || _review == null || (_previewQueued && _queuedEpoch == _previewEpoch)) return;
+        _previewQueued = true;
+        var epoch = _queuedEpoch = _previewEpoch;
+        Dispatcher.BeginInvoke(async () =>
+        {
+            if (epoch != _previewEpoch) return; // a run failed since: its message stays
+            _previewQueued = false;
+            if (_modal > 0) { _previewAgain = true; return; }
+            try { await Preview(); }
+            catch (Exception ex) { SetStatus("Error: " + ex.Message); }
+        }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    private async Task Preview()
+    {
+        if (_review == null || _reviewGen != _docGen) return;
+        if (_busy) { _previewAgain = true; return; }
+        if (!Ready()) return; // also restarts an engine that stopped
+        var rev = _choiceRev;
+        var review = _review;
+        var accept = new JsonArray();
+        if (_reviewTransforms.Count > 0 && _reviewTransforms.All(t => t.On)) accept.Add("T:*");
+        else foreach (var t in _reviewTransforms.Where(t => t.On)) accept.Add("T:" + t.Rule);
+        foreach (var isl in _reviewIslands)
+            if (isl.Choices.FirstOrDefault(c => c.On)?.Id is { } id) accept.Add(id);
+        var gen = _docGen;
+        _previewing = true;
+        try
+        {
+            await Run("Previewing your choices (free, no model)…", async () =>
+            {
+                var res = await _deck!.Request("apply", new JsonObject { ["text"] = _reviewText, ["patches"] = review.DeepClone(), ["accept"] = accept });
+                if (gen != _docGen || _review != review) return;
+                // A newer choice was made meanwhile: preview that instead.
+                if (rev != _choiceRev) { _previewAgain = true; return; }
+                var text = res!["text"]!.GetValue<string>();
+                var rep = res["report"]!;
+                // Each passage says whether its choice went in, and if not, why (once shown).
+                var skipped = rep["skipped"]?.AsObject();
+                void Statuses()
+                {
+                    foreach (var isl in _reviewIslands)
+                    {
+                        var id = isl.Choices.FirstOrDefault(c => c.On)?.Id;
+                        isl.Status = id != null && skipped?[id] is { } why ? $"Not applied: {why}" : "";
+                    }
+                }
+                var applied = rep["applied"]?.AsArray().Count ?? 0;
+                var transforms = rep["transforms"]?.AsArray().Count ?? 0;
+                var sb = new StringBuilder($"Review choice: {applied} rewrite(s), {transforms} free change(s)");
+                foreach (var t in rep["targets"]?.AsArray() ?? [])
+                {
+                    var sig = t!["signal"]!.GetValue<string>();
+                    var label = _signals.FirstOrDefault(s => s.Id == sig)?.Label ?? sig;
+                    sb.Append($" · {label} {Analysis.Num(t["before"]):0.###} → {Analysis.Num(t["after"]):0.###}{(t["met"]?.GetValue<bool>() == true ? " (target met)" : "")}");
+                }
+                var notes = new List<string>();
+                foreach (var kv in rep["skipped"]?.AsObject() ?? []) notes.Add($"{kv.Key} skipped: {kv.Value}");
+                foreach (var w in rep["warnings"]?.AsArray() ?? []) notes.Add(w!.GetValue<string>());
+                if (text == _text)
+                {
+                    ClearResult();
+                    Render();
+                    _shownRev = rev;
+                    Statuses();
+                    SetStatus(sb + " · no change from the text." + (notes.Count > 0 ? " " + string.Join(" ", notes) : ""));
+                    return;
+                }
+                // Shown only if, after the analysis, the review and the choices are still these.
+                if (!await ShowResult(text, sb.ToString(), gen, () => _review == review && rev == _choiceRev))
+                {
+                    if (_review == review) _previewAgain = true;
+                    return;
+                }
+                _shownRev = rev;
+                Statuses();
+                if (notes.Count > 0) SetStatus(sb + " · " + string.Join(" ", notes));
+            });
+        }
+        finally { _previewing = false; }
+    }
+
+    private void ReviewShow_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not ReviewIsland isl) return;
+        var text = _resultText ?? _text;
+        var chosen = isl.Choices.FirstOrDefault(c => c.On);
+        var find = chosen?.Replacement ?? isl.Expected;
+        if (string.IsNullOrEmpty(find)) { SetStatus($"{isl.Title}: no rewrite passed the checks, so there is nothing to show."); return; }
+        var at = text.IndexOf(find, StringComparison.Ordinal);
+        if (at < 0) { SetStatus($"{isl.Title}: not found in the text on screen (it reads differently with the free changes chosen)."); return; }
+        if (ShowOriginal.IsChecked == true) ShowOriginal.IsChecked = false;
+        SelectRange(at, at + find.Length);
+        var again = text.IndexOf(find, at + 1, StringComparison.Ordinal) >= 0;
+        SetStatus(isl.Title + (again ? " (the same text appears more than once; this is the first)" : ""));
+    }
+
+    private void SavePatches_Click(object sender, RoutedEventArgs e) => SavePatches();
+
+    private bool SavePatches()
+    {
+        // The review as it is now: one that ends or is replaced while the dialog is open is not it.
+        var review = _review;
+        if (review == null) return false;
+        var dlg = new SaveFileDialog
+        {
+            Title = "Save the review's patches",
+            Filter = "Patch set (JSON)|*.json|All files|*.*",
+            FileName = (_path == null ? "chapter" : Path.GetFileNameWithoutExtension(_path)) + "-patches.json",
+        };
+        if (_path != null) dlg.InitialDirectory = Path.GetDirectoryName(_path);
+        if (Modal(() => dlg.ShowDialog(this)) != true) return false;
+        // Never over the chapter, nor the app's settings or keys (by file, not by name: a link or
+        // a junction is the same file).
+        if ((_path != null && FileIdentity.Same(dlg.FileName, _path))
+            || FileIdentity.Inside(dlg.FileName, Settings.Home) || FileIdentity.Inside(dlg.FileName, Settings.DefaultHome))
+        {
+            SetStatus("Choose another name: the patches would replace the chapter or one of the app's own files.");
+            return false;
+        }
+        try
+        {
+            WriteAtomically(dlg.FileName, review.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Could not save the patches: " + ex.Message);
+            return false;
+        }
+        if (!ReferenceEquals(_review, review))
+        {
+            SetStatus("Patches saved to " + dlg.FileName + (_review == null
+                ? ", but that review closed while the dialog was open."
+                : ", but that review was replaced while the dialog was open: the one on screen is not saved."));
+            return false;
+        }
+        _reviewSaved = true;
+        SetStatus("Patches saved to " + dlg.FileName + ". deck apply can use them on the same chapter text.");
+        // They only apply to the text they were made from: if no file holds it in a form deck apply
+        // accepts (unsaved, or mixed line endings on disk), offer to save it; cancelling that
+        // stops whatever asked for the patches to be saved.
+        if ((_dirty || !_diskReplayable) && _text == _reviewText
+            && Ask("The patches apply only to the text they were made from, which no file holds in a form deck apply accepts" + (_dirty ? " (it is not saved yet)" : $" ({_diskWhy ?? "it differs on disk"})") + ".\n\nSave that text now?",
+                "Prose Sound Deck", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+        {
+            if (SaveVersion(result: false)) return ReferenceEquals(_review, review);
+            // Without its source the patch file is no use: that review counts as unsaved still.
+            if (ReferenceEquals(_review, review)) _reviewSaved = false;
+            return false;
+        }
+        // Still the review on screen (one may have arrived during the question).
+        return ReferenceEquals(_review, review);
+    }
+
+    private void CloseReview_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy || !ConfirmDropReview()) return;
+        EndReview();
+        ClearResult();
+        Render();
+        SetStatus("Review closed.");
+    }
+
+    /// <summary>A paid review that has not been saved: ask before it is lost.</summary>
+    private bool ConfirmDropReview()
+    {
+        if (_review == null || _reviewSaved) return true;
+        var review = _review;
+        var r = Ask("The review's candidate rewrites (already paid for) are not saved.\n\nSave them as a patch file first?",
+            "Prose Sound Deck", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+        // The answer is about the review asked about: if another arrived meanwhile, stop here (the
+        // action can be tried again, and will ask about the new one).
+        if (!ReferenceEquals(_review, review))
+        {
+            SetStatus(_review == null
+                ? "The review closed while you were asked about it (a run finished): try again."
+                : "A new review arrived while you were asked about the last one: try again.");
+            return false;
+        }
+        if (r == MessageBoxResult.No) { _reviewDropped = review; return true; }
+        return r == MessageBoxResult.Yes && SavePatches();
+    }
+
+    private void EndReview()
+    {
+        _review = null;
+        _reviewText = "";
+        _reviewGen = -1;
+        _reviewSaved = false;
+        _previewAgain = false;
+        _reviewDropped = null;
+        _choiceRev++;
+        _reviewIslands = [];
+        _reviewTransforms = [];
+        ReviewTransformList.ItemsSource = null;
+        ReviewIslandList.ItemsSource = null;
+        ReviewPanel.Visibility = Visibility.Collapsed;
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1017,6 +1510,9 @@ public partial class MainWindow : Window
         SelectTag(ScopeBox, _settings.Scope);
         MaxCostBox.Text = _settings.MaxCost;
         RepairBox.IsChecked = _settings.Repair;
+        foreach (ComboBoxItem it in CandidatesBox.Items) it.IsSelected = (string)it.Content == Math.Clamp(_settings.Candidates, 2, 6).ToString(CultureInfo.InvariantCulture);
+        ReviewBox.IsChecked = _settings.Review;
+        ReviewBox_Changed(this, null!);
     }
 
     private static void SelectTag(ComboBox box, string tag)
@@ -1033,6 +1529,8 @@ public partial class MainWindow : Window
         _settings.Scope = (ScopeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "flagged";
         _settings.MaxCost = MaxCostBox.Text.Trim();
         _settings.Repair = RepairBox.IsChecked == true;
+        _settings.Review = ReviewMode;
+        _settings.Candidates = Candidates;
         foreach (var r in _rules) _settings.Rules[r.Id] = r.On;
         _settings.Save();
     }
@@ -1062,18 +1560,28 @@ public partial class MainWindow : Window
         SetStatus(message);
         Busy.Visibility = Visibility.Visible;
         SetEnabled(false);
+        if (!_previewing) SetChoicesEnabled(false);
+        var failed = false;
         try { await work(); }
-        catch (Exception ex) { SetStatus("Error: " + ex.Message); }
+        catch (Exception ex) { SetStatus("Error: " + ex.Message); failed = true; }
         finally
         {
             _busy = false;
             Busy.Visibility = Visibility.Hidden;
             SetEnabled(true);
+            SetChoicesEnabled(true);
         }
+        // A choice made while something else ran is previewed now (not after a failure, whose
+        // message would be replaced; the next choice or Keep previews it).
+        if (failed) { _previewAgain = false; _previewEpoch++; }
+        else if (_previewAgain && _review != null) { _previewAgain = false; QueuePreview(); }
     }
 
     private void SetEnabled(bool on) =>
-        TransformBtn.IsEnabled = EstimateBtn.IsEnabled = MixBtn.IsEnabled = OpenBtn.IsEnabled = KeepBtn.IsEnabled = DiscardBtn.IsEnabled = on;
+        TransformBtn.IsEnabled = EstimateBtn.IsEnabled = MixBtn.IsEnabled = OpenBtn.IsEnabled = KeepBtn.IsEnabled = DiscardBtn.IsEnabled =
+            SavePatchesBtn.IsEnabled = CloseReviewBtn.IsEnabled = on;
+    // The review's choices stay live during a free preview: a click then queues another.
+    private void SetChoicesEnabled(bool on) => ReviewTransformList.IsEnabled = ReviewIslandList.IsEnabled = on;
 
     private void SetStatus(string s) => Status.Text = s;
 }
@@ -1109,8 +1617,80 @@ public sealed class RuleItem
         "punct.parens_to_dashes" => "Brackets → dashes",
         "para.split_speaker" => "New paragraph per speaker",
         "para.split_long" => "Split long paragraphs",
+        "punct.semicolon_to_stop" => "Semicolon → full stop",
+        "lex.intensifiers" => "Cut very/really/rather",
         _ => id,
     };
+}
+
+/// <summary>One choice for a reviewed passage: a candidate rewrite, or the original (no Id).</summary>
+public sealed class ReviewChoice : INotifyPropertyChanged
+{
+    public string? Id { get; init; }
+    public required string Group { get; init; }
+    public required string Label { get; init; }
+    public string Detail { get; init; } = "";
+    public Visibility HasDetail => Detail.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string? Tip { get; init; }
+    public string? Replacement { get; init; }
+    public bool Refused { get; init; }
+    public Action? Changed { get; init; }
+    private bool _on;
+    public bool On
+    {
+        get => _on;
+        set
+        {
+            if (_on == value) return;
+            _on = value;
+            PropertyChanged?.Invoke(this, new(nameof(On)));
+            Changed?.Invoke();
+        }
+    }
+    /// <summary>Set without asking for a preview (while the list is built).</summary>
+    public void SetQuietly(bool on) { _on = on; PropertyChanged?.Invoke(this, new(nameof(On))); }
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+public sealed class ReviewIsland : INotifyPropertyChanged
+{
+    private string _status = "";
+    /// <summary>Why the chosen rewrite did not go in (empty when it did).</summary>
+    public string Status
+    {
+        get => _status;
+        set { if (_status == value) return; _status = value; PropertyChanged?.Invoke(this, new(nameof(Status))); PropertyChanged?.Invoke(this, new(nameof(HasStatus))); }
+    }
+    public Visibility HasStatus => _status.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public required int Number { get; init; }
+    public required string Title { get; init; }
+    public required string Note { get; init; }
+    public required Brush Fill { get; init; }
+    public required List<ReviewChoice> Choices { get; init; }
+    public string? Expected { get; init; }
+    public Visibility CanShow => Expected != null ? Visibility.Visible : Visibility.Collapsed;
+}
+
+public sealed class ReviewTransform : INotifyPropertyChanged
+{
+    public required string Rule { get; init; }
+    public required string Label { get; init; }
+    public string? Tip { get; init; }
+    public Action? Changed { get; init; }
+    private bool _on;
+    public bool On
+    {
+        get => _on;
+        set
+        {
+            if (_on == value) return;
+            _on = value;
+            PropertyChanged?.Invoke(this, new(nameof(On)));
+            Changed?.Invoke();
+        }
+    }
+    public event PropertyChangedEventHandler? PropertyChanged;
 }
 
 public sealed class IslandItem

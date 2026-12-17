@@ -1,0 +1,13 @@
+Last narrow check of P3c (the Prose Sound Deck desktop app's review screen). Previous round: debate/reviews/p3c_confirm2_astra.md and debate/reviews/p3c_confirm2_neon.md. Full diff: debate/reviews/p3c_diff.txt; current files gui/ProseDeck/MainWindow.xaml.cs and gui/ProseDeck/Support.cs.
+
+RULES (strict): run NO commands at all; only read files. Do NOT open anything under trials/ or assets/. Do not quote chapter text.
+
+CHANGES since that round:
+- ConfirmDropReview: after its question, if the review on screen is not the one asked about, it returns false with a status (for Yes and No alike), so the wrong review is never saved or declined (Astra 1).
+- SavePatches: if the user chose to save the source text and that save failed or was cancelled, _reviewSaved goes back to false, so the next replacing action asks again (Astra 2).
+- OpenFile: every lone "\r" becomes "\n" too; replayable = the file is UTF-8 (IsUtf8: no UTF-16 BOM, strict UTF-8 decode) and its CRs are all in CRLF pairs, with either no CRLF or every line ending CRLF (Astra 3, 4; Neon 1).
+- QueuePreview: the queued flag only blocks a new callback within the same epoch; a stale callback returns before touching the flag (Astra 5, Neon 2).
+- Window_Closing: the result question checks the result on screen is still the one asked about; if not, the close stops with a status (Astra 6).
+- EndReview clears _reviewDropped (Neon 3).
+
+TASK: confirm these and check for anything new they introduced. Short numbered list (blocker / should-fix / minor), then one line: "Clear to commit" or "Fix first".

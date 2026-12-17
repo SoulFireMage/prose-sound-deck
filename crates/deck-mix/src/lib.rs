@@ -58,8 +58,15 @@ impl Budget {
             return Some(format!("max_calls ({}) reached", self.max_calls));
         }
         if let Some(cap) = self.max_cost {
+            // A cap of nothing means no calls at all, whatever the prices say (a zero price may
+            // be wrong); replies already in the cache are still served.
+            if cap <= 0.0 {
+                return Some("max_cost is 0: only replies already in the cache are used".into());
+            }
             match reservation {
                 None => return Some("max_cost is set but the cost of a call cannot be worked out".into()),
+                // Prices of 0 make every call look free: the cap could not stop anything.
+                Some(r) if r <= 0.0 => return Some("max_cost is set but the prices are 0, so the cap cannot limit anything: set the real prices, or no cap".into()),
                 Some(r) if self.spent + r > cap => {
                     return Some(format!("max_cost ({cap}) could be exceeded: {:.4} spent, this call could cost up to {r:.4}", self.spent))
                 }

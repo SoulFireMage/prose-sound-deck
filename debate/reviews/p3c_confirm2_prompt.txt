@@ -1,0 +1,15 @@
+Final confirmation of P3c (the review screen in the Prose Sound Deck desktop app). Previous rounds: debate/reviews/p3c_confirm_astra.md (Astra) and debate/reviews/p3c_confirm_neon.md (Neon). The updated full diff is debate/reviews/p3c_diff.txt; read it and the current gui/ProseDeck/MainWindow.xaml.cs and gui/ProseDeck/Support.cs.
+
+RULES (strict): run NO commands at all; only read files. Do NOT open anything under trials/ or assets/. Do not quote chapter text.
+
+CHANGES since those two files:
+- Closing (Astra 1, Neon 1): the `asked` capture is gone. ConfirmDropReview records the review the user chose not to save (_reviewDropped) and returns false if the review on screen changed during its question. The last step of Window_Closing loops: while an unsaved review is on screen that the user has not declined, ask again (cancel stops the close). So a review arriving during any closing question is asked about before the window closes.
+- Saving the result while closing writes a copy (SaveVersion adopt: false): the text stays the document and is still asked about (Astra 2).
+- FileIdentity.Inside resolves real locations with GetFinalPathNameByHandleW (nearest existing folder of the destination, plus the rest of the path) and compares against the resolved home folders, so a junction straight into a subfolder of the home counts (Astra 3, Neon 4). Checked by hand: junction into home\profiles, new nested file, outside, look-alike sibling "home2", hard link, different file: all correct.
+- SavePatches returns false if the user chose to save the source text and that save failed or was cancelled (Astra 4), and false if the review on screen changed during its follow-up question (Neon 1). Its status says "closed" when no review is on screen (Neon 2).
+- OpenFile records whether the file on disk is in a form deck apply accepts (_diskReplayable: no lone CR and either no CRLF or every line ending CRLF); SavePatches offers to save the text when it is unsaved or not replayable (Astra 5). A text save sets it true.
+- ShowReview renders the original at once, so a failed first preview never leaves an old result on screen (Astra 6).
+- A failed Run clears _previewAgain and bumps _previewEpoch; queued preview callbacks from before the failure do nothing (Astra 7).
+- The app refuses a cost cap with both prices 0 only when the cap is above 0 (Neon 3).
+
+TASK: confirm each, and look for anything new (in particular: can the closing loop spin or trap the user? Can _reviewDropped make a later normal prompt be skipped?). Numbered list, most severe first (blocker / should-fix / minor), then one line: "Clear to commit" or "Fix first".

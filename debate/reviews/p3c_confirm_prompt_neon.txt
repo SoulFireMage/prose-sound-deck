@@ -1,0 +1,23 @@
+Second re-check of P3c (the review screen in the Prose Sound Deck desktop app). Your previous re-check is in debate/reviews/p3c_recheck_astra.md (Astra) and debate/reviews/p3c_recheck_neon.md (Neon, if present). The updated full diff is debate/reviews/p3c_diff.txt; read it and the current gui/ProseDeck/MainWindow.xaml.cs, gui/ProseDeck/Support.cs, crates/deck-mix/src/lib.rs (Budget::check), crates/deck-cli/src/cmds.rs (reviewed_form).
+
+RULES (strict): run NO commands at all; only read files. Do NOT open anything under trials/ or assets/. Do not quote chapter text.
+
+CHANGES since the re-check, by its numbering:
+1. Window_Closing records which review it asked about; if a different review is installed while the running-operation question is open, it asks again. DoReview now queues its first preview (QueuePreview, which defers while a dialog is open) instead of calling Preview directly.
+2. A cost cap with both prices 0 is refused in the app (Preset) and in the engine (Budget::check: a zero reservation under a cap stops the run). Test added.
+3. Save patches: refused over the chapter (file identity) or anywhere inside Settings.Home (PROSEDECK_HOME, shared with the settings file) or the default ~/.prosedeck, at any depth, judged by folder identity at every ancestor (FileIdentity.Inside). The native struct now uses 32-bit FILETIME halves; Id() opens files and folders with CreateFileW(access 0, backup semantics). Checked by hand: a hard link counts as the same file, a different file does not, a new file in a subfolder counts as inside.
+4. Closing while a run goes on still asks about an unsaved result and unsaved text.
+5. Transform and one-shot Mix end the review only after their result is shown (ShowResult returned true).
+6. After saving patches, if the reviewed text is not saved to a file, the app offers to save it.
+7. Run no longer drains a queued preview after a failed run, so the error stays on screen.
+8. Passage statuses are cleared on every change of choice and set only when the preview is shown.
+9. reviewed_form restores CRLF only when every line ending is CRLF; mixed endings are left alone (apply then refuses the chapter). Test added.
+10. SaveVersion(result, reviewAsked) avoids asking twice when closing.
+11. Show by text is kept (it says when the text appears more than once); the README says it shows the first place it occurs.
+
+TASK: confirm each, and look for anything new these introduced. Numbered list, most severe first (blocker / should-fix / minor), then one line: "Clear to commit" or "Fix first".
+
+ALSO, from Neon's re-check (debate/reviews/p3c_recheck_neon.md), fixed after the list above:
+- Neon #2: SavePatches snapshots the review before its dialog, writes that snapshot, and marks the review saved only if it is still the one on screen (else it says so and returns false, so a closing window stays open).
+- Neon #7: ShowReview clears _previewAgain.
+Neon's #1, #3, #4, #5 and #6 are the same as Astra's re-check items 3, 10, 3, 2 and 5/4 above.

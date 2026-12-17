@@ -1,0 +1,7 @@
+One-item confirmation of P3c. Your last check (debate/reviews/p3c_confirm4_astra.md) had one should-fix: malformed BOM-marked UTF-16 could decode lossily, and a UTF-32LE BOM passed the UTF-16 check.
+
+RULES (strict): run NO commands; only read files. Do NOT open trials/ or assets/. Do not quote chapter text.
+
+CHANGE: in gui/ProseDeck/MainWindow.xaml.cs, OpenFile now refuses UTF-32 BOMs (FF FE 00 00 and 00 00 FE FF) first; UTF-16 (FF FE / FE FF, not UTF-32) is decoded by StrictUtf16 (UnicodeEncoding with throwOnInvalidBytes, odd payload length refused); everything else by StrictUtf8 (UTF8Encoding throwOnInvalid, a UTF-8 BOM skipped). Either returning null refuses the file with a status. Checked by hand: plain and BOM UTF-8, both UTF-16 orders open; invalid UTF-8, a lone UTF-16 surrogate and an odd UTF-16 length are refused.
+
+TASK: confirm, and check only this change (OpenFile, StrictUtf8, StrictUtf16) for anything new. Short list, then one line: "Clear to commit" or "Fix first".

@@ -1,0 +1,25 @@
+You are reviewing one change to Prose Sound Deck (a Rust engine `deck` plus a WPF desktop app in gui/ProseDeck that drives it over `deck --stdio`, one JSON request per line). This is P3c: the review screen in the desktop app.
+
+RULES (strict):
+- Run NO commands at all, not even git, dotnet or cargo. Only read files.
+- Do NOT open anything under trials/ or assets/ (private manuscripts and licensed data). Do not quote any chapter text.
+- Be concrete: file:line, what breaks, the input or click sequence that triggers it, and the fix.
+
+WHAT CHANGED: the full diff is in debate/reviews/p3c_diff.txt. Read it, then read the surrounding code it touches: gui/ProseDeck/MainWindow.xaml.cs (whole file), gui/ProseDeck/MainWindow.xaml, gui/ProseDeck/Support.cs, gui/ProseDeck/DeckClient.cs. For the engine side of the protocol read crates/deck-cli/src/cmds.rs (the stdio "mix" op with "mode":"review", and the "apply" op) and crates/deck-core/src/mix/review.rs (PatchSet, Patch, TransformPatch, Verdict, apply() and its report: applied, transforms, skipped, targets, warnings).
+
+HOW IT IS MEANT TO WORK:
+- A "Review mode" checkbox and a candidate count (2-6). The Mix button becomes "Review". The preset sent to the engine gets mix.mode = "review", mix.candidates, repair = 0. The spend confirmation and cost cap logic from one-shot mix still apply.
+- The engine returns a patch set. The app keeps it, with the exact text it was made for, and lists each passage with "Keep the original" plus its candidates (radio buttons), and the free transforms as checkboxes. Each passage starts on the best candidate the judge did not object to.
+- Every change of choice queues a free preview: the stdio "apply" op with the saved text, the patch set and the accepted ids ("T:*" when every transform is ticked, else "T:rule" for each ticked one; one patch id per passage). The preview shows as a result (waveform overlay, changed paragraphs), and a skipped choice shows its reason on its passage.
+- "Keep result" adopts the preview and ends the review. "Save patches…" writes the patch set as JSON. Closing the review, opening another file, closing the window, Transform, or a new Mix/Review asks first while the paid patch set is unsaved.
+
+LOOK FOR, in priority order:
+1. Anything that could spend money without the user's agreement, or lose a paid review without asking.
+2. Wrong text sent to "apply" (e.g. the preview applied to a document that changed since the review, or a preview from an old choice overwriting a newer one), stale state after Keep/Discard/Open/Close, races between queued previews, _docGen/_reviewGen misuse, async void exceptions that escape.
+3. Crashes from engine output shapes (null fields, a dry run, an empty review, a passage with no candidates, rejected-only passages).
+4. Files: saving patches over the chapter or another important file; write safety.
+5. UI correctness: radio button groups across passages, controls enabled/disabled at the wrong time, the README text in the diff that does not match the code.
+
+Report findings as a numbered list, most severe first, each with severity (blocker / should-fix / minor). End with a one-line verdict: "Clear to commit" or "Fix first".
+
+FOCUS (Neon): the XAML and data binding (radio groups, visibility, enabling), JSON shapes read from the engine (cmds.rs and review.rs), crash paths, file saving, and whether the README matches the code.
