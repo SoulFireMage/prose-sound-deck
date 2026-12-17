@@ -1,0 +1,16 @@
+Re-check of the blinded reader test for Prose Sound Deck, after fixes for both first reviews (debate/reviews/rt_astra.md and debate/reviews/rt_neon.md; read both). The script was largely rewritten: read scripts/reader_test.py in full and the README section "Reader test (validation)" (debate/reviews/rt_diff.txt has both). RULES (strict): run NO commands; only read files; do NOT open anything under trials/ or assets/; do not quote chapter text.
+
+Summary of the changes:
+- Blinding: a fresh secrets-based seed by default (recorded in key.json; --seed only for development); every "<" in the embedded data escaped as <.
+- Repeats: chosen per signal, scheduled by schedule(): firsts shuffled, each repeat inserted at a random place at least max(10, total/5) items after its first showing (asserted); in the first run the smallest gap was 39 of 182.
+- Material: passages sharing 4-word runs (15% of the smaller set) are grouped; a group is never paired with itself, is used once per signal and at most --max-uses in all. (Chapter 71's three drafts share at most 6% of 4-word runs across drafts, so none grouped.)
+- Allocation: candidates() per signal (clearest first, random tie-breaks), then allocate() hands out pairs round-robin (sparsest signal first); signals that cannot reach --min-pairs alone, or after sharing, are dropped and the allocation rerun without them. "alone" counts are printed.
+- Matching: words within 20%, mean sentence length within 15%, paragraph count within one, commas within 3 per 100 words; for stress.ac2/ac3 the high side must be > 0. A balance report (mean high-minus-low length %, sentence length %, commas, and other signals in SD) is printed and stored.
+- Measurement: one document, empty --config (ignores ./deck.toml), --quote-style double, --stream all, --passage-words 90 (each passage one window for the passage signal); checks document.scenes == passages, each scene's words equal the source words (else the passage is unmeasured), every sample span inside its passage; a value needs the minimum samples and 60% coverage.
+- Questions revised (no conjunction lists or counting cues); syntax.depth_resid omission documented.
+- Sides balanced half/half per signal.
+- score: progress only until complete; per signal Wilson 95% interval, can't-tell count, Holm-adjusted exact one-sided p (both directions); verdicts heard (n>=20, >=70%, adj p<.05, can't-tell <=25%), reversed, below the bar (Wilson upper < 70%), inconclusive; overall repeat consistency and A/B choice counts; codes recognised before any file lookup.
+- Page: completion notice, Next pair button, stored answers validated, copy fallback reports failure; empty tests refused; --signals duplicates/unknowns/parser needs refused up front; the newest deck build is used.
+First run: 168 pairs (stress.npvi 28, ac2 23, ac3 27, syntax.depth 26, subord_frac 26, root_pos 25, orn.manner_adv_density 13; anaphora/epistrophe left out with 4-5 alone) + 14 repeats. Synthetic codes: perfect -> heard, reversed -> reversed, random -> below the bar/inconclusive, partial -> progress only.
+
+TASK: confirm each of your findings is resolved or say what remains, and look for new problems. Numbered list, most severe first (blocker / should-fix / minor), file:line, then one line: "Clear to commit" or "Fix first".

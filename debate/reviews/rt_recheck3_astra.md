@@ -1,0 +1,21 @@
+1. **Should-fix — Publishing can still overwrite a test without `--replace` (Astra #1, partial).** `scripts/reader_test.py:411–415,494–518`. Two preparations can pass the existence check against an empty directory. The first publishes and releases the lock before the second acquires it, allowing the second to overwrite both files. Repeat the existence check inside the lock. Key-first publication and fingerprint rejection correctly prevent scoring mismatched pages.
+
+2. **Should-fix — Both allocation orders can reject a viable signal (Astra #2, partial).** `scripts/reader_test.py:294–317,437–463`. Consider 42 mutually compatible, distinct passages with seven scores each of 0, 2, 8 and 10, and fourteen scores of 5. Half an SD is approximately 1.70. Clearest-first takes 10–0 and 8–2. Least-clear-first takes 10–8 and 2–0. Both strand fourteen 5s and return 14 pairs. Yet 10–5, 5–0 and 8–2 yield **21 qualifying pairs**. The previous counterexample is fixed, but a matching fallback is still needed before declaring a signal insufficient.
+
+3. **Should-fix — Cross-tab synchronization still has a race (Astra #4, partial).** `scripts/reader_test.py:703–718,736–746,755–765`. The tested extension and conflict cases are correctly handled. However, two tabs can both pass `sync()` against the same stored prefix before either calls `save()`. The second write then silently replaces the first. The storage listener detects the conflict too late. Serialize the read-check-write operation or enforce a single active writer.
+
+4. **Minor — Repeat placement can still lose feasible repeats on very small runs (Astra #3, partial).** `scripts/reader_test.py:369–390`. The previous ten-original example is fixed. With six originals and two repeats, reserved positions 1 and 2 both fail the five-intervening-item requirement, although positions 0 and 1 would accommodate both repeats. Restrict reservations to feasible positions. Default-sized runs are unaffected.
+
+5. **Minor — Display cleaning still differs from Deck (Astra #6, partial).** `scripts/reader_test.py:118–129,225–232`; `crates/deck-core/src/text.rs:300–314`. Escaped emphasis markers are now preserved. Deck consumes a backslash before any following character, whereas Python protects only an enumerated subset. An escaped comma, for example, retains its backslash on the page. Also, an escaped leading `>` is restored before blockquote stripping. Neither difference necessarily fails the word or sentence-count check.
+
+6. **Minor — Balance reporting is substantially fixed, with residual documentation drift (Astra #5).** `scripts/reader_test.py:235–260,359–365,431–436,539–545`; `README.md:177`. Non-tested signals and partial pair coverage are now included. Signals with fewer than four measured passages, zero variance or no jointly measured pairs remain absent from the key. The README also says every other measured signal is printed, whereas the console applies the five-pair and half-SD thresholds. Document those qualifications.
+
+7. **Minor — Sampling bias remains (Astra #8, partial).** `scripts/reader_test.py:157–170,522–523,689`. The cutter still favours longer closing sentences by flushing immediately upon reaching 50 words. The rejection diagnostic is fixed, and the chat wording is appropriate given the confirmed workflow.
+
+8. **Resolved — Holm eligibility and statistical diagnostics (Astra #7 and #9).** `scripts/reader_test.py:549–570,592–649`; `README.md:179`. Structurally undersized signals are excluded from Holm and cannot receive decisive verdicts. The adjusted probabilities, verdict precedence, completion gate, repeat denominators and warnings remain correct.
+
+9. **Resolved — Coverage, deduplication, argument validation and Neon’s remaining presentation fixes (Astra #10).** `scripts/reader_test.py:175–202,252–274,398–410,471,579,632–633,672`. The earlier safeguards remain intact. BOM handling, disabled-button styling, removal of the unused helper and the revised can't-tell explanation are correct.
+
+Static review only. I read both second re-checks, the complete script, the README section and the relevant Deck cleaning code. I ran no commands, opened neither restricted directory and did not independently reproduce the reported runs.
+
+**Fix first**

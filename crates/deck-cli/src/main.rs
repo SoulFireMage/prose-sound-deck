@@ -137,6 +137,8 @@ enum Cmd {
     Tags {
         /// Input file, or - for standard input.
         input: String,
+        #[arg(long, value_enum)]
+        quote_style: Option<QuoteArg>,
         /// One JSON object per sentence (its index, paragraph, scene and byte span) with its words:
         /// text, byte span, tag, and dialogue and number flags.
         #[arg(long)]
@@ -343,11 +345,11 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Tags { input, json } => {
+        Cmd::Tags { input, quote_style, json } => {
             let lex = cli.lex.load()?;
             let tagger = lex.tagger().context("no POS model: build it with `cargo run --release -p deck-train` (see the README)")?;
             let src = read_input(&input)?;
-            let doc = deck_core::text::parse(&src, QuoteStyle::Auto);
+            let doc = deck_core::text::parse(&src, quote_style.map(quote_arg).unwrap_or(QuoteStyle::Auto));
             let tags = tagger.tag_doc(&doc, &src);
             // Which model tagged this (its hash and training note), on stderr so stdout stays data.
             eprintln!("POS model {}: {}", lex.hashes.pos.as_deref().unwrap_or("?"), tagger.source());

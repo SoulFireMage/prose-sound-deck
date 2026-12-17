@@ -1,0 +1,12 @@
+Final re-check of the blinded reader test for Prose Sound Deck. Read debate/reviews/rt_recheck3_astra.md (Astra's third re-check, "Fix first") and debate/reviews/rt_recheck2_neon.md (Neon's, "Clear to commit"), then scripts/reader_test.py in full and the README section "Reader test (validation)" (debate/reviews/rt_diff.txt has all of it). RULES (strict): run NO commands; only read files; do NOT open anything under trials/ or assets/; do not quote chapter text.
+
+Changes since Astra's third re-check:
+1. The existence check is repeated inside the lock, before anything is written.
+2. Allocation fallback is now a true maximum-cardinality matching (Edmonds' blossom, max_matching()) over pieces of material, the clearest candidate per material pair as the edge; matching_first() puts the matched pairs first (clearest first), then the rest. Used for `alone` and in the shared loop when clearest-first falls short. Tested against brute force on 400 random graphs (all equal) and on the 42-passage counterexample (21 pairs).
+3. Page: the most recently opened tab claims the test (KEY + ":tab" in storage); sync() refuses every action in a tab that has lost the claim, and the storage listener disables it. Tested with stubbed storage.
+4. Schedule: reserved positions limited to range(room), room = min(max(k, F//2), F - gap - 1 + k), which makes every reserved original placeable; if room < k there are no repeats (counted). Over 300 seeds: F=6,k=2 -> 2 placed always; 10/2 -> 2; 30/3 -> 3; 164/17 -> 17; F=4 or 1 -> 0 (too small).
+5. plain(): any escaped ASCII character is protected (deck drops the backslash before any character), and restored after blockquote stripping.
+6. README states the balance-report thresholds, the matching fallback and the one-tab rule; the cutter's long-closing-sentence tendency is documented in passages() as shared by both sides of every pair.
+Run: 165 pairs + 17 repeats; pyflakes clean.
+
+TASK: confirm each previous finding is resolved or say what remains; look for new problems. Numbered list, most severe first, file:line, then one line: "Clear to commit" or "Fix first".
