@@ -11,7 +11,7 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 | **P0** | Preprocessor, pronunciation chain, Tier 1 signals, `deck analyze` | **Built** |
 | **P1** | Profiles, `compare`, `suggest`, deterministic transforms, one-shot mix mode, `--stdio` | **Built** |
 | **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
-| **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built** (fiction benchmark pending) |
+| **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built**; fiction benchmark run (adjectives weak, see below) |
 | P3 | Review mode (in the desktop app), profile and curve targets | Planned |
 | Later | Local web viewer (`deck serve`) | Deferred |
 
@@ -34,10 +34,26 @@ The part-of-speech tagger is a greedy averaged perceptron (17 Universal Dependen
 
 ```powershell
 cargo run --release -p deck-train -- assets      # reads assets/ud-ewt/*.conllu, writes assets/pos-ewt.bin (about 3 s)
-deck tags chapter.md                             # every word with its tag, to check
+deck tags chapter.md                             # every word with its tag, to check (--json: spans too)
 ```
 
-The trainer tags the engine's own words (*don't* and *well-known* are one word each), so training and use see the same units. Accuracy on EWT's held-out test set is about **93%** (adjectives 89%, adverbs 91%). A hand check on a fiction chapter came out about the same. Its usual mistakes are a verb straight after a noun read as a noun (*the old bell rang*) and *-ing* forms. Without the model, the POS signals report `resource_unavailable` and the two POS transforms refuse to run; everything else works.
+The trainer tags the engine's own words (*don't* and *well-known* are one word each), so training and use see the same units. Accuracy on EWT's held-out test set is about **93%** (adjectives 88%, adverbs 90%). Without the model, the POS signals report `resource_unavailable` and the two POS transforms refuse to run; everything else works.
+
+**Fiction benchmark.** EWT is web text, so the spec asks for a check on fiction: 200 sentences (3,282 words) sampled from three drafts of one chapter, tagged by this tagger and by spaCy's `en_core_web_sm` 3.8, with every disagreement decided by hand (49 words where both taggers agreed were also corrected). The hand tags follow EWT's conventions.
+
+| | all words | ADJ recall | ADJ precision | ADV recall | ADV precision | NOUN F1 | VERB F1 |
+|---|---|---|---|---|---|---|---|
+| this tagger | 93.4% | **74.9%** | **76.7%** | 85.3% | 86.4% | 90.7% | 94.0% |
+| spaCy small | 95.4% | 92.3% | 88.0% | 73.2% | 96.0% | 96.1% | 97.7% |
+
+- **Adjectives are the weak spot.** Comparatives read as nouns (*the sky grew darker*), adjectives after a verb read as adverbs (*the door swung open*), and words like *cold* and *dark* used as nouns read as adjectives. About one adjective tag in four is wrong either way, so the per-word adjective highlight is unreliable.
+- **The overall rates come out close,** because the two kinds of mistake mostly cancel: pooled over the sample, adjectives per 100 content words are 12.7 against 13.1 by hand (spaCy 14.1), adverbs 14.3 against 14.6 (spaCy 11.5). The sampled sentences are not contiguous, so this shows little overall bias; it does not show that the 150-word passage waveform is right passage by passage.
+- **Adverbs favour this tagger partly by convention:** it follows EWT in tagging *where/when/how* as adverbs, which spaCy does not. Leaving those out, adverb recall is level (83.5% against 82.0%).
+- **Sentence shape (family 9)** compares the coarse classes (noun-like, verb, modifier, function word) of two sentences' first 12 words. 95.6% of opening words land in the right class (spaCy 96.9%), and 130 of 200 openings are entirely right (spaCy 147). Parallelism itself, which compares neighbouring sentences, was not evaluated.
+- **The POS-checked transforms:** for the 4 narration cases of *very/really/rather/somewhat* directly before a word, both taggers agreed with the hand tags on whether that word is an adjective or adverb. That checks only the head test, not the transform's other guards, and 4 is very few. The semicolon transform was not evaluated.
+- **Limits:** one chapter in three drafts, by one author, checked by one annotator (Claude). Mistakes both taggers share can still hide in the 3,000 words where they agreed.
+
+`scripts/pos_benchmark.py` reruns it on any chapters (`deck tags --json` gives the engine's side; spaCy runs in a local `.venv`). Its output folder holds chapter text, so the script only accepts one under `trials/` or outside the repository, and the hand tags are tied to their sample by a fingerprint. The sentences and hand tags stay on your machine.
 
 The assets are not redistributed by this repository. CMUdict has a BSD-style licence. The Brysbaert et al. (2014) concreteness ratings are research data; check their terms before bundling them anywhere. Without the concreteness file, `lex.concreteness` reports `resource_unavailable` and everything else still works.
 

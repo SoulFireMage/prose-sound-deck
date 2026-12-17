@@ -1,0 +1,10 @@
+You are reviewing a small change to the Prose Sound Deck repository in the current folder (C:\ProseStylist), read-only. Do not run any commands at all, not even git: only read files. Do NOT open anything under trials/ or assets/ (private manuscripts and licensed data), and do not quote any chapter text in your answer.
+
+The change (uncommitted, on top of commit ffd641a):
+1. crates/deck-cli/src/main.rs: `deck tags --json` prints one JSON line per sentence: {"span":[a,b], "para", "words":[{"text","span":[a,b],"tag","dialogue"}]}, spans as UTF-8 byte offsets into the original file.
+2. scripts/pos_benchmark.py (new): `prepare` samples sentences of 5-40 words from chapter files (seeded), gets the engine's tags via `deck tags --json`, runs spaCy en_core_web_sm on the whole file, maps byte offsets to character offsets, lines spaCy tokens up with engine words (a stem+clitics word takes the stem's tag, else the last non-punctuation token's), and writes bench.json, a hand-check sheet and an empty fixes file. `score` applies the hand fixes (sentence id, word number, tag; later lines override earlier) and reports accuracy for both taggers overall and per tag, plus downstream ornament densities and intensifier head decisions.
+3. README.md: a "Fiction benchmark" paragraph with the results and their limits; .gitignore: /.venv/.
+
+Look for real bugs: offset mapping errors (UTF-8, CRLF, BOM, the engine's preprocessing), alignment mistakes, the sampling (does --n get honoured, can a file contribute nothing, is per-file rounding biased), scoring mistakes (denominators, how unresolved items and overrides are handled), anything in the downstream numbers that does not measure what the README claims, and README claims the numbers do not support. Also check that nothing could leak chapter text into the repository.
+
+Reply with a numbered list of findings, most serious first, each with file:line, the problem, a concrete failing case and the fix. Say plainly if a finding is minor. If you find nothing serious, say so.

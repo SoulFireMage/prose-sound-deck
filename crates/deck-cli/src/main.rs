@@ -103,6 +103,10 @@ enum Cmd {
     Tags {
         /// Input file, or - for standard input.
         input: String,
+        /// One JSON object per sentence (its index, paragraph, scene and byte span) with its words:
+        /// text, byte span, tag, and dialogue and number flags.
+        #[arg(long)]
+        json: bool,
     },
     /// Apply the deterministic transforms (no model calls).
     Transform(cmds::TransformArgs),
@@ -247,12 +251,26 @@ fn run() -> Result<()> {
             print!("{}", toml::to_string_pretty(&Config::default())?);
             Ok(())
         }
-        Cmd::Tags { input } => {
+        Cmd::Tags { input, json } => {
             let lex = cli.lex.load()?;
             let tagger = lex.tagger().context("no POS model: build it with `cargo run --release -p deck-train` (see the README)")?;
             let src = read_input(&input)?;
             let doc = deck_core::text::parse(&src, QuoteStyle::Auto);
             let tags = tagger.tag_doc(&doc, &src);
+            if json {
+                // Written through a locked handle so a closed pipe (`| head`) is an error, not a panic.
+                let mut out = std::io::stdout().lock();
+                for (si, s) in doc.sentences.iter().enumerate() {
+                    let words: Vec<serde_json::Value> = (s.words.0..s.words.1)
+                        .map(|i| {
+                            let w = &doc.words[i];
+                            serde_json::json!({"text": w.text, "span": [w.span.0, w.span.1], "tag": deck_core::pos::TAGS[tags[i] as usize], "dialogue": w.dialogue, "number": w.is_number})
+                        })
+                        .collect();
+                    writeln!(out, "{}", serde_json::json!({"index": si, "span": [s.span.0, s.span.1], "para": s.para, "scene": s.scene, "words": words}))?;
+                }
+                return Ok(());
+            }
             for s in &doc.sentences {
                 let line: Vec<String> = (s.words.0..s.words.1).map(|i| format!("{}/{}", doc.words[i].text, deck_core::pos::TAGS[tags[i] as usize])).collect();
                 println!("{}", line.join(" "));
