@@ -171,13 +171,13 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
     })
 }
 
-fn possessive_base(lower: &str) -> &str {
+pub(crate) fn possessive_base(lower: &str) -> &str {
     lower.strip_suffix("'s").or_else(|| lower.strip_suffix('\'')).unwrap_or(lower)
 }
 
 /// Two passes (spec §4): tokens capitalised mid-sentence anywhere in the chapter are names,
 /// and are then masked wherever they appear capitalised. Plus the project's names.
-fn detect_names(doc: &Doc, lex: &Lexicon) -> HashSet<String> {
+pub(crate) fn detect_names(doc: &Doc, lex: &Lexicon) -> HashSet<String> {
     let mut names: HashSet<String> = lex.project_names.clone();
     for w in &doc.words {
         if w.capitalised && !w.sentence_initial && !w.all_caps && !w.is_number {

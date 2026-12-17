@@ -1,0 +1,15 @@
+You are reviewing phase P1 of the Prose Sound Deck, a Rust tool in the current folder (C:\ProseStylist). The design is in spec_v2.md (sections 7-8 cover transforms, profiles and the one-shot mix). Do not read the trials/ or assets/ folders. Do not modify any files: this is a read-only review.
+
+P1 adds:
+- crates/deck-core/src/transform.rs (+ transform/tests.rs): deterministic text transforms with a protection mask.
+- crates/deck-core/src/profile.rs: reference profiles (robust median/MAD) and compare.
+- crates/deck-core/src/preset.rs: mix presets (targets, transforms, mix options, provider).
+- crates/deck-core/src/mix.rs (+ mix/tests.rs): one-shot planning (target bands, flagged paragraphs, islands, batches), prompt rendering, reply parsing, the score gate, assembly and the report.
+- crates/deck-mix/src/lib.rs, provider.rs, tests.rs: provider clients (OpenRouter, Anthropic Messages API, OpenAI-compatible, replay), reply cache, the one-shot orchestrator with budget caps and one repair round.
+- crates/deck-cli/src/cmds.rs and main.rs: the transform, profile, compare, suggest, mix, cache commands and the --stdio JSON-lines server.
+
+FOCUS: mix.rs (planning, the score gate, assembly, reply parsing) and crates/deck-mix (orchestrator, budget caps, repair round, providers, cache). Check that the gate can never accept text that drops or alters names, numbers or quoted dialogue, that assemble() cannot lose or duplicate paragraphs, and that the budget check cannot be bypassed.
+
+Report concrete defects only: wrong behaviour you can demonstrate with a specific input or state, security or privacy problems (API keys must never appear in output, logs or the cache), ways a mix could silently make prose worse or lose text, ways spend caps could be exceeded, and places the code contradicts spec_v2.md in a way that matters. Skip style preferences.
+
+For each finding give: file:line, severity (high / medium / low), the failing input or scenario, and the fix. Rank most severe first. At most 12 findings. End with one line: "VERDICT: ready to commit" or "VERDICT: fix first", naming the findings that block.

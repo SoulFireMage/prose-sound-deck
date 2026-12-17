@@ -1,4 +1,6 @@
-//! `deck`: the Prose Sound Deck command-line tool (P0: `analyze`, `signals`, `config`).
+//! `deck`: the Prose Sound Deck command-line tool.
+
+mod cmds;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -10,10 +12,61 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Parser)]
-#[command(name = "deck", version, about = "Prose Sound Deck: measure the sound and shape of prose.")]
+#[command(name = "deck", version, about = "Prose Sound Deck: measure the sound and shape of prose, and mix it.")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
+    /// Serve JSON requests on standard input, one per line (ops: ping, analyze, transform, mix).
+    #[arg(long)]
+    stdio: bool,
+    /// --stdio: configuration file (TOML).
+    #[arg(long, requires = "stdio")]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    lex: LexArgs,
+}
+
+/// Where the pronunciation dictionary and the optional word lists come from.
+#[derive(Args, Clone)]
+pub struct LexArgs {
+    /// Asset folder containing cmudict.dict (and optionally concreteness.txt).
+    #[arg(long, env = "PROSEDECK_ASSETS", global = true)]
+    assets: Option<PathBuf>,
+    /// Concreteness lexicon (Brysbaert format). Defaults to <assets>/concreteness.txt if present.
+    #[arg(long, global = true)]
+    concreteness: Option<PathBuf>,
+    /// Project pronunciation overrides (TOML).
+    #[arg(long, global = true)]
+    pronounce: Option<PathBuf>,
+    /// Project names list (one per line).
+    #[arg(long, global = true)]
+    names: Option<PathBuf>,
+}
+
+impl LexArgs {
+    pub fn load(&self) -> Result<Lexicon> {
+        let assets = find_assets(self.assets.clone())?;
+        // Lossy decoding: the classic cmudict-0.7b file is Latin-1, the cmusphinx .dict is UTF-8.
+        let dict_path = assets.join("cmudict.dict");
+        let dict_bytes = std::fs::read(&dict_path).with_context(|| format!("reading {}", dict_path.display()))?;
+        let mut lex = Lexicon::from_cmudict(&String::from_utf8_lossy(&dict_bytes)).map_err(anyhow::Error::msg)?;
+        match &self.concreteness {
+            Some(p) => lex.load_concreteness(&read(p)?).map_err(anyhow::Error::msg)?,
+            None => {
+                let p = assets.join("concreteness.txt");
+                if p.is_file() {
+                    lex.load_concreteness(&read(&p)?).map_err(anyhow::Error::msg)?;
+                }
+            }
+        }
+        if let Some(p) = &self.pronounce {
+            lex.load_overrides(&read(p)?).map_err(anyhow::Error::msg)?;
+        }
+        if let Some(p) = &self.names {
+            lex.load_names(&read(p)?);
+        }
+        Ok(lex)
+    }
 }
 
 #[derive(Subcommand)]
@@ -39,6 +92,23 @@ enum Cmd {
         #[arg(long)]
         words: bool,
     },
+    /// Apply the deterministic transforms (no model calls).
+    Transform(cmds::TransformArgs),
+    /// Build, list or show reference profiles.
+    #[command(subcommand)]
+    Profile(cmds::ProfileCmd),
+    /// Compare a chapter against a profile.
+    Compare(cmds::CompareArgs),
+    /// List what the opinionated transforms would change, and passages outside a profile's range.
+    Suggest(cmds::SuggestArgs),
+    /// Mix a chapter: transforms, then a one-shot model rewrite of the passages that need it.
+    Mix(cmds::MixArgs),
+    /// Manage the model-reply cache.
+    #[command(subcommand)]
+    Cache(cmds::CacheCmd),
+    /// Set up or check provider API keys.
+    #[command(subcommand)]
+    Keys(cmds::KeysCmd),
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -75,18 +145,6 @@ struct AnalyzeArgs {
     /// Configuration file (TOML). ./deck.toml is used automatically if present.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Asset folder containing cmudict.dict (and optionally concreteness.txt).
-    #[arg(long, env = "PROSEDECK_ASSETS")]
-    assets: Option<PathBuf>,
-    /// Concreteness lexicon (Brysbaert format). Defaults to <assets>/concreteness.txt if present.
-    #[arg(long)]
-    concreteness: Option<PathBuf>,
-    /// Project pronunciation overrides (TOML).
-    #[arg(long)]
-    pronounce: Option<PathBuf>,
-    /// Project names list (one per line).
-    #[arg(long)]
-    names: Option<PathBuf>,
     #[arg(long, value_enum)]
     quote_style: Option<QuoteArg>,
     /// Streams to compute (comma-separated).
@@ -140,8 +198,26 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    match cli.cmd {
-        Cmd::Analyze(a) => analyze(a),
+    if cli.stdio {
+        if cli.cmd.is_some() {
+            bail!("--stdio takes no subcommand");
+        }
+        return cmds::stdio(&cli.lex, cli.config.as_deref());
+    }
+    let Some(cmd) = cli.cmd else {
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        return Ok(());
+    };
+    match cmd {
+        Cmd::Analyze(a) => analyze(a, &cli.lex),
+        Cmd::Transform(a) => cmds::transform_cmd(a, &cli.lex),
+        Cmd::Profile(c) => cmds::profile_cmd(c, &cli.lex),
+        Cmd::Compare(a) => cmds::compare_cmd(a, &cli.lex),
+        Cmd::Suggest(a) => cmds::suggest_cmd(a, &cli.lex),
+        Cmd::Mix(a) => cmds::mix_cmd(a, &cli.lex),
+        Cmd::Cache(c) => cmds::cache_cmd(c),
+        Cmd::Keys(c) => cmds::keys_cmd(c),
         Cmd::Signals { json } => {
             if json {
                 println!("{}", serde_json::to_string_pretty(catalogue::CATALOGUE)?);
@@ -192,7 +268,7 @@ fn quote_arg(q: QuoteArg) -> QuoteStyle {
     }
 }
 
-fn read_input(input: &str) -> Result<String> {
+pub fn read_input(input: &str) -> Result<String> {
     if input == "-" {
         let mut s = String::new();
         std::io::stdin().read_to_string(&mut s).context("reading standard input")?;
@@ -227,7 +303,7 @@ fn find_assets(explicit: Option<PathBuf>) -> Result<PathBuf> {
     )
 }
 
-fn read(path: &Path) -> Result<String> {
+pub fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }
 
@@ -288,29 +364,10 @@ fn build_config(a: &AnalyzeArgs) -> Result<Config> {
     Ok(cfg)
 }
 
-fn analyze(a: AnalyzeArgs) -> Result<()> {
+fn analyze(a: AnalyzeArgs, lexargs: &LexArgs) -> Result<()> {
     let t0 = Instant::now();
     let cfg = build_config(&a)?;
-    let assets = find_assets(a.assets.clone())?;
-    // Lossy decoding: the classic cmudict-0.7b file is Latin-1, the cmusphinx .dict is UTF-8.
-    let dict_path = assets.join("cmudict.dict");
-    let dict_bytes = std::fs::read(&dict_path).with_context(|| format!("reading {}", dict_path.display()))?;
-    let mut lex = Lexicon::from_cmudict(&String::from_utf8_lossy(&dict_bytes)).map_err(anyhow::Error::msg)?;
-    match &a.concreteness {
-        Some(p) => lex.load_concreteness(&read(p)?).map_err(anyhow::Error::msg)?,
-        None => {
-            let p = assets.join("concreteness.txt");
-            if p.is_file() {
-                lex.load_concreteness(&read(&p)?).map_err(anyhow::Error::msg)?;
-            }
-        }
-    }
-    if let Some(p) = &a.pronounce {
-        lex.load_overrides(&read(p)?).map_err(anyhow::Error::msg)?;
-    }
-    if let Some(p) = &a.names {
-        lex.load_names(&read(p)?);
-    }
+    let lex = lexargs.load()?;
     let t_load = t0.elapsed();
 
     let src = read_input(&a.input)?;

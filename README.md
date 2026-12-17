@@ -1,19 +1,19 @@
 # Prose Sound Deck
 
-A deterministic prose analyser that measures how a chapter *sounds*: consonant texture, assonance, alliteration, sentence rhythm, pause friction, echo, concreteness and page air. It outputs **waveforms** (time series mapped to exact byte spans of the source), not single chapter averages.
+A prose analyser and mixer. It measures how a chapter *sounds*: consonant texture, assonance, alliteration, sentence rhythm, pause friction, echo, concreteness and page air. It outputs **waveforms** (time series mapped to exact byte spans of the source), not single chapter averages.
 
-It is the measuring half of a planned **prose mixer**: put a chapter in, set sliders, get a changed chapter out. The full design is in [spec_v2.md](spec_v2.md). It was worked out in a three-way debate between Claude (Opus 5.5), Gemini 4 Neon and GPT 6.3 Astra; the transcripts are in [debate/](debate/).
+It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapter out. Edits that code can make safely are made in code, for free. The rest go to a model in one cheap batched call, and a score gate puts back any paragraph that came out worse. The full design is in [spec_v2.md](spec_v2.md). It was worked out in a three-way debate between Claude (Opus 5.5), Gemini 4 Neon and GPT 6.3 Astra; the transcripts are in [debate/](debate/).
 
-## Status: P0 (the analyser)
+## Status
 
 | Phase | What | State |
 |---|---|---|
 | **P0** | Preprocessor, pronunciation chain, Tier 1 signals, `deck analyze` | **Built** |
-| P1 | Profiles, `compare`, deterministic transforms, one-shot mix mode | Planned |
+| **P1** | Profiles, `compare`, `suggest`, deterministic transforms, one-shot mix mode, `--stdio` | **Built** |
 | P2 | Native POS tagger, more signals, local web viewer | Planned |
 | P3 | Review mode, profile and curve targets | Planned |
 
-The core crate makes no network, LLM or file calls. Everything is deterministic: the same text, assets and config always give the same output.
+The core crate makes no network, LLM or file calls: analysis, transforms, planning, prompts and the score gate are deterministic. Only `deck-mix` talks to a model.
 
 ## Build
 
@@ -69,15 +69,83 @@ The `document` block of the output lists the most frequent **guessed** pronuncia
 - **Pronunciation:** project override → CMUdict → UK→US spelling variants → hyphen split → stem recovery with allomorphs (*wanted* = *want* + /ɪd/) → prefix recovery and closed compounds → letter-to-sound rules with a fallback stress rule. Every sample reports how each word was resolved.
 - **Names:** words capitalised mid-sentence anywhere in the chapter are masked wherever they appear capitalised, so a character's name does not create false sound spikes.
 
+## Mixing (P1)
+
+### Transforms: free, instant, no model
+
+```powershell
+deck transform --list                         # every rule: safe, opinionated or user table
+deck transform chapter.md -o clean.md         # the safe rules (quotes, dashes, whitespace)
+deck transform chapter.md --enable tag.said_bookism,tag.drop_adverb -o out.md --report edits.json
+deck suggest chapter.md                       # what the opinionated rules would change, line by line
+```
+
+Safe rules run by default; opinionated ones only when named. Dialogue, numbers, code, URLs, headings, project names and `locked` strings are never edited. Every edit is logged with its byte span.
+
+### Profiles: "how far is this chapter from my usual?"
+
+```powershell
+deck profile build --name mine ch01.md ch02.md ch03.md   # stored in ~/.prosedeck/profiles
+deck compare ch04.md --profile mine               # robust z per signal, and the passages that sit outside the usual range
+deck suggest ch04.md --profile mine
+```
+
+### One-shot mix: text in, best-guess text out
+
+```powershell
+deck mix chapter.md -r echo.near=-1 -r sentence.contrast=+0.5 --provider anthropic --dry-run
+deck mix chapter.md --preset examples/tighten.toml -o mixed.md --report mix.json
+```
+
+1. The transforms run first.
+2. Each target moves a signal by a number of robust standard deviations of *this* chapter (`-1` = one deviation down).
+3. Only the paragraphs that miss the target are sent ("islands"), batched into about one call per 1,500 words. If most of a scene needs work, the whole scene goes, in chunks that carry the previous chunk's ending as context.
+4. The **score gate** checks each returned paragraph for changed names, numbers, negations, speaker attributions or quoted dialogue, and for copying another paragraph. A paragraph that fails is put back as it was and the rest of its island is judged without it; the whole island goes back if the reply is malformed or most of its changes fail. An island is also put back if it changes length too much, does not move the target, overshoots the band, or pushes another signal out of range. The result is never worse on the objective than the transformed text.
+5. `--repair 1` makes one more call for the rejected islands, telling the model why they were rejected.
+
+`--dry-run` shows the plan and the estimated cost and makes no calls. `--max-calls` and `--max-cost` stop a run before it overspends: before each call the run reserves the most that call could cost (its whole output allowance, including room for reasoning), and calls that fail after being billed still count (`--max-calls` counts billed calls; a request the provider turns away unbilled, such as a rate-limit reply, is retried at most twice and not counted). Reasoning ("thinking") tokens are not in the estimate, so expect the real cost to be higher; `--effort low` keeps them down. Anthropic models have built-in list prices; for other providers give `--price-in` and `--price-out` (per million tokens) to use `--max-cost`. Replies are cached under `~/.prosedeck/cache` (`deck cache clear` empties it), so re-running the same mix costs nothing. `examples/tighten.toml` is a commented preset.
+
+**Providers and keys.** `anthropic` (default model `claude-opus-5-5`), `openrouter`, `openai` (or any OpenAI-compatible server via `--base-url`), and `replay` (replies from a JSON file, for tests). Keys come only from `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` or `OPENAI_API_KEY`, or from `~/.prosedeck/keys.toml`: `deck keys init` creates that file as a commented template to paste keys into, and `deck keys status` shows which providers have a key. There are no key flags, and keys are never printed, logged or cached; anything key-shaped in an error message is redacted. The `anthropic` and `openrouter` providers only talk to their official addresses. A custom `--base-url` never receives an official key: it uses `PROSEDECK_COMPAT_API_KEY` or `compatible = "…"` in `keys.toml`.
+
+### For other programs: `deck --stdio`
+
+One JSON request per line on standard input, one JSON response per line out. The dictionary loads once.
+
+```json
+{"id": 1, "op": "mix", "mode": "oneshot", "text": "…", "preset": {"target": [{"signal": "echo.near", "delta": -1}], "provider": {"name": "anthropic", "model": "claude-opus-5-5"}}}
+```
+
+Ops: `ping`, `analyze`, `transform`, `mix` (with `"dry_run": true` for an estimate). Responses are `{"id", "ok": true, "result"}` or `{"id", "ok": false, "error"}`.
+
+### Where P1 differs from the spec
+
+- `typo.quote_style` and `lex.contractions` are left out of `deck suggest`: they are a direction the author chooses, not a fix.
+- Two transforms (`punct.semicolon_to_stop`, `lex.intensifiers`) need the POS tagger and arrive in P2; naming them is an error, not a silent no-op.
+- Review mode, the LLM judge, and profile or curve targets arrive in P3. A preset that asks for them is rejected.
+- Profiles do not yet store per-signal coverage (spec §7).
+
 ## A first trial
 
 Three models' drafts of the same chapter (about 3,000 words each) took about 10 ms each to analyse, plus 0.2 s to load the dictionary. The clearest separation was `echo.near`: one draft repeated nearby word stems about three times as often as the other two (7.9% of content words, against 2.7% and 2.6%). That is the kind of accidental repetition an editor removes by hand.
 
+## A first live mix
+
+Chapter 71's GLM draft, with one target: `-r echo.near=-1` (cut nearby repetition by one deviation). The chapter went as two islands (it needed work throughout).
+
+| Model | Cost | Result |
+|---|---|---|
+| Claude Opus 5.5 via Anthropic (effort medium) | $0.29 | Second half kept, first half rejected (a dropped negation in one paragraph; this run predates paragraph-level restores). Echo 0.079 → 0.074 |
+| GLM 5.4 via OpenRouter (effort low) | $0.04 | Both halves kept, one paragraph restored. Echo 0.079 → 0.058, inside the target band |
+
+The repetition does come down, and some edits are real improvements (a repeated word replaced by a pronoun, a stray echo fixed). Others are thesaurus swaps that flatten the voice. That is the risk the spec names: moving a number is not the same as improving the prose. Judging that, chapter by chapter, is the point of the P1 experiment. The first GLM attempt (before the reasoning headroom fix) was cut off at the token limit on both calls, cost $0.05 and changed nothing.
+
 ## Layout
 
 ```
-crates/deck-core   analysis library (no I/O)
+crates/deck-core   analysis, transforms, profiles, mix planning and the score gate (no I/O)
+crates/deck-mix    model providers, reply cache and the one-shot run
 crates/deck-cli    the `deck` binary
+examples/          an example mix preset
 scripts/           asset download
 spec_v2.md         the specification
 debate/            the design debate (spec v1, three rounds, prompts)

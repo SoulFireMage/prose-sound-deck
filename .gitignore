@@ -4,3 +4,5 @@
 # Trial runs on real manuscripts stay local.
 /trials/
 *.local.toml
+# Raw reviewer session logs stay local (the reviews themselves are committed).
+debate/**/*.log

@@ -1,0 +1,381 @@
+//! Mix presets (spec §8.3): one file drives every run mode. A host interface saves its sliders
+//! here; any mode can then run it. Unknown keys, unknown signals and features from later phases
+//! are rejected with an error that names them. Sliders are never silently ignored.
+
+use crate::catalogue;
+use crate::text::Stream;
+use crate::transform::TransformConfig;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Oneshot,
+    Review,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    #[default]
+    Flagged,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetKind {
+    /// Move the signal by `delta` robust z from the original.
+    #[default]
+    Relative,
+    /// Match a profile's envelope (P3).
+    Profile,
+    /// Automation curve (P3).
+    Curve,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Target {
+    pub signal: String,
+    pub stream: Stream,
+    pub kind: TargetKind,
+    /// Relative move in robust z (MAD-scaled) of the original chapter's samples.
+    pub delta: f64,
+    pub weight: f64,
+    /// Half-width of the target band in robust z.
+    pub tolerance: f64,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Target { signal: String::new(), stream: Stream::All, kind: TargetKind::Relative, delta: 0.0, weight: 1.0, tolerance: 0.5 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MixOptions {
+    pub mode: Mode,
+    pub scope: Scope,
+    /// One more batched call for reverted islands (0 or 1).
+    pub repair: u8,
+    /// LLM judge (off by default in one-shot; P3).
+    pub judge: bool,
+    /// Spend only on the n worst islands (0 = all).
+    pub max_islands: usize,
+    /// Stop before more than this many calls (0 = no cap).
+    pub max_calls: usize,
+    /// Stop before spending more than this (in the provider's price currency; needs prices).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cost: Option<f64>,
+    /// Let the LLM rewrite dialogue. Off: every spoken word must survive unchanged.
+    pub rewrite_dialogue: bool,
+    /// Allowed rewritten/original word ratio per island.
+    pub length_ratio: [f64; 2],
+    /// Collateral-drift veto, in robust z.
+    pub drift_veto: f64,
+    /// Weight of the edit cost in the objective.
+    pub edit_cost_weight: f64,
+    /// Paragraphs shorter than this are not flagged.
+    pub min_para_words: usize,
+    /// Send a scene whole when more than this share of its words is flagged.
+    pub auto_full_frac: f64,
+    /// Rewrite words per batched call (flagged scope).
+    pub batch_words: usize,
+    /// Words per chunk (full scope).
+    pub chunk_words: usize,
+    /// Read-only context paragraphs before and after each island.
+    pub context_before: usize,
+    pub context_after: usize,
+    /// Promote the negation-count warning to a hard check (one-shot default: on).
+    pub hard_negation: bool,
+    /// Promote the attribution-count warning to a hard check (one-shot default: on).
+    pub hard_attribution: bool,
+}
+
+impl Default for MixOptions {
+    fn default() -> Self {
+        MixOptions {
+            mode: Mode::Oneshot,
+            scope: Scope::Flagged,
+            repair: 0,
+            judge: false,
+            max_islands: 0,
+            max_calls: 0,
+            max_cost: None,
+            rewrite_dialogue: false,
+            length_ratio: [0.6, 1.5],
+            drift_veto: 1.5,
+            edit_cost_weight: 0.1,
+            min_para_words: 12,
+            auto_full_frac: 0.6,
+            batch_words: 1500,
+            chunk_words: 2000,
+            context_before: 2,
+            context_after: 1,
+            hard_negation: true,
+            hard_attribution: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    #[default]
+    Openrouter,
+    Anthropic,
+    /// Any OpenAI-compatible endpoint (set base_url for local servers).
+    Openai,
+    /// Replies read from a file (testing and replay; no network).
+    Replay,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderConfig {
+    pub name: ProviderKind,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    pub temperature: f64,
+    /// Output token cap per call (0 = estimate from the batch).
+    pub max_tokens: usize,
+    /// Prices per million tokens, for estimates and --max-cost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_in_per_mtok: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_out_per_mtok: Option<f64>,
+    /// Replay provider: a JSON file of replies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_file: Option<String>,
+    /// Anthropic only: output_config.effort (low, medium, high, xhigh, max). Unset = the model default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Cache prompts and replies by hash.
+    pub cache: bool,
+    pub timeout_secs: u64,
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        ProviderConfig {
+            name: ProviderKind::Openrouter,
+            model: String::new(),
+            base_url: None,
+            temperature: 0.7,
+            max_tokens: 0,
+            price_in_per_mtok: None,
+            price_out_per_mtok: None,
+            replay_file: None,
+            effort: None,
+            cache: true,
+            timeout_secs: 180,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preset {
+    /// A label for reports.
+    pub name: String,
+    #[serde(rename = "target")]
+    pub targets: Vec<Target>,
+    pub transforms: TransformConfig,
+    pub mix: MixOptions,
+    pub provider: ProviderConfig,
+}
+
+/// Published list prices (USD per million tokens, input and output) for Anthropic models, used
+/// when a preset gives none. Checked December 2026; a preset's own prices always win.
+pub fn anthropic_list_price(model: &str) -> Option<(f64, f64)> {
+    Some(match model {
+        "claude-fable-5-2" => (8.0, 40.0),
+        "claude-fable-5-1" | "claude-fable-5" => (10.0, 50.0),
+        "claude-opus-5-5" => (4.0, 20.0),
+        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => (5.0, 25.0),
+        "claude-sonnet-5-5" | "claude-sonnet-5" => (2.0, 10.0),
+        "claude-sonnet-4-6" => (3.0, 15.0),
+        "claude-haiku-5-5" => (0.10, 0.50),
+        "claude-haiku-4-5" => (1.0, 5.0),
+        _ => return None,
+    })
+}
+
+impl Preset {
+    pub fn from_toml(text: &str) -> Result<Preset, String> {
+        toml::from_str::<Preset>(text).map(Preset::with_defaults).map_err(|e| format!("preset: {e}"))
+    }
+
+    pub fn from_json(text: &str) -> Result<Preset, String> {
+        serde_json::from_str::<Preset>(text).map(Preset::with_defaults).map_err(|e| format!("preset: {e}"))
+    }
+
+    /// Fill what every entry point (CLI flags, preset files, --stdio) should agree on: the default
+    /// Anthropic model and its list prices when the preset gives none.
+    pub fn with_defaults(mut self) -> Preset {
+        let p = &mut self.provider;
+        if p.name == ProviderKind::Anthropic {
+            if p.model.is_empty() {
+                p.model = "claude-opus-5-5".into();
+            }
+            if p.price_in_per_mtok.is_none() && p.price_out_per_mtok.is_none() {
+                if let Some((i, o)) = anthropic_list_price(&p.model) {
+                    p.price_in_per_mtok = Some(i);
+                    p.price_out_per_mtok = Some(o);
+                }
+            }
+        }
+        self
+    }
+
+    /// Validate for the given run. `llm` is true for modes that call a model.
+    pub fn validate(&self, llm: bool) -> Result<(), String> {
+        self.transforms.enabled()?;
+        let mut problems = Vec::new();
+        for t in &self.targets {
+            match catalogue::meta(&t.signal) {
+                None => problems.push(format!("unknown signal '{}'", t.signal)),
+                Some(m) if m.tier > 0 && m.status != "core" => problems.push(format!("signal '{}' is not available yet", t.signal)),
+                Some(m) => {
+                    if !m.streams.contains(t.stream.as_str()) && m.streams != "all, narration, dialogue" {
+                        problems.push(format!("signal '{}' is not computed for the {} stream", t.signal, t.stream.as_str()));
+                    }
+                }
+            }
+            if t.kind != TargetKind::Relative {
+                problems.push(format!("target '{}': {:?} targets arrive in phase P3; use relative", t.signal, t.kind));
+            }
+            // Written as negations so that NaN fails too.
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            let bad = !(t.weight > 0.0 && t.weight.is_finite()) || !(t.tolerance > 0.0 && t.tolerance.is_finite()) || !t.delta.is_finite();
+            if bad {
+                problems.push(format!("target '{}': weight and tolerance must be positive and delta finite", t.signal));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for t in &self.targets {
+            if !seen.insert((t.signal.clone(), t.stream)) {
+                problems.push(format!("target '{}' ({}) is listed twice", t.signal, t.stream.as_str()));
+            }
+        }
+        let m = &self.mix;
+        if m.mode == Mode::Review {
+            problems.push("mode = \"review\" arrives in phase P3; use oneshot".into());
+        }
+        if m.judge {
+            problems.push("judge = true arrives with review mode (P3)".into());
+        }
+        if m.repair > 1 {
+            problems.push("repair must be 0 or 1".into());
+        }
+        if !(m.length_ratio[0] > 0.0 && m.length_ratio[0] < 1.0 && m.length_ratio[1] > 1.0 && m.length_ratio[1].is_finite()) {
+            problems.push("length_ratio must be [low < 1, high > 1]".into());
+        }
+        if !(m.drift_veto.is_finite() && m.drift_veto >= 0.0) || !(m.edit_cost_weight.is_finite() && m.edit_cost_weight >= 0.0) {
+            problems.push("drift_veto and edit_cost_weight must be finite numbers, zero or more".into());
+        }
+        if !(m.auto_full_frac > 0.0 && m.auto_full_frac <= 1.0) {
+            problems.push("auto_full_frac must be in (0, 1]".into());
+        }
+        if m.batch_words < 100 || m.chunk_words < 200 {
+            problems.push("batch_words must be at least 100 and chunk_words at least 200".into());
+        }
+        if llm {
+            if self.targets.is_empty() {
+                problems.push("a mix needs at least one [[target]]".into());
+            }
+            let p = &self.provider;
+            if p.name != ProviderKind::Replay && p.model.trim().is_empty() {
+                problems.push("[provider] model is required".into());
+            }
+            if p.name == ProviderKind::Replay && p.replay_file.is_none() {
+                problems.push("the replay provider needs replay_file".into());
+            }
+            for (what, v) in [("price_in_per_mtok", p.price_in_per_mtok), ("price_out_per_mtok", p.price_out_per_mtok), ("max_cost", m.max_cost)] {
+                if v.is_some_and(|x| !x.is_finite() || x < 0.0) {
+                    problems.push(format!("{what} must be a finite number, zero or more"));
+                }
+            }
+            if !p.temperature.is_finite() {
+                problems.push("temperature must be a finite number".into());
+            }
+            if m.max_cost.is_some() && (p.price_in_per_mtok.is_none() || p.price_out_per_mtok.is_none()) {
+                problems.push("max_cost needs price_in_per_mtok and price_out_per_mtok in [provider]".into());
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// Parse a CLI shorthand such as "sentence.contrast=+1" or "echo.near@narration=-0.5".
+    pub fn parse_relative(spec: &str) -> Result<Target, String> {
+        let (lhs, rhs) = spec.split_once('=').ok_or_else(|| format!("'{spec}': expected signal=delta"))?;
+        let (signal, stream) = match lhs.split_once('@') {
+            Some((s, st)) => (s, serde_json::from_value::<Stream>(serde_json::Value::String(st.to_string())).map_err(|_| format!("'{st}': unknown stream"))?),
+            None => (lhs, Stream::All),
+        };
+        let delta: f64 = rhs.trim_start_matches('+').parse().map_err(|_| format!("'{rhs}': delta must be a number"))?;
+        Ok(Target { signal: signal.trim().to_string(), stream, delta, ..Target::default() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_validate() {
+        let p = Preset::from_toml(
+            r#"
+name = "punchier"
+[[target]]
+signal = "sentence.contrast"
+delta = 1.0
+[[target]]
+signal = "echo.near"
+stream = "narration"
+delta = -1.0
+[transforms]
+enable = ["tag.said_bookism"]
+[provider]
+name = "openrouter"
+model = "some/model"
+"#,
+        )
+        .unwrap();
+        assert_eq!(p.targets.len(), 2);
+        assert_eq!(p.targets[1].stream, Stream::Narration);
+        p.validate(true).unwrap();
+    }
+
+    #[test]
+    fn rejections_name_the_problem() {
+        assert!(Preset::from_toml("[mix]\nbogus = 1").unwrap_err().contains("bogus"));
+        let p = Preset::from_toml("[[target]]\nsignal = \"syntax.depth\"\ndelta = 1\n[provider]\nmodel = \"m\"").unwrap();
+        assert!(p.validate(true).unwrap_err().contains("syntax.depth"));
+        let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\ndelta = -1\nkind = \"profile\"\n[provider]\nmodel = \"m\"").unwrap();
+        assert!(p.validate(true).unwrap_err().contains("P3"));
+        let p = Preset::from_toml("[mix]\nmode = \"review\"").unwrap();
+        assert!(p.validate(false).unwrap_err().contains("review"));
+        let p = Preset::from_toml("[[target]]\nsignal = \"page.para_words\"\nstream = \"narration\"\ndelta = 1\n[provider]\nmodel = \"m\"").unwrap();
+        assert!(p.validate(true).unwrap_err().contains("narration"));
+        let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\ndelta = -1\n[mix]\nmax_cost = 0.5\n[provider]\nmodel = \"m\"").unwrap();
+        assert!(p.validate(true).unwrap_err().contains("price"));
+    }
+
+    #[test]
+    fn relative_shorthand() {
+        let t = Preset::parse_relative("sentence.contrast=+1").unwrap();
+        assert_eq!((t.signal.as_str(), t.stream, t.delta), ("sentence.contrast", Stream::All, 1.0));
+        let t = Preset::parse_relative("echo.near@narration=-0.5").unwrap();
+        assert_eq!((t.stream, t.delta), (Stream::Narration, -0.5));
+        assert!(Preset::parse_relative("echo.near").is_err());
+    }
+}

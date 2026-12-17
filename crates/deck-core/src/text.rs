@@ -114,15 +114,40 @@ impl Sentence {
 pub struct Paragraph {
     pub span: Span,
     pub scene: usize,
+    /// Quote style this paragraph was resolved with (single-quote fallback in auto mode).
+    pub style: QuoteStyle,
     pub words: (usize, usize),
     pub sentences: (usize, usize),
     pub dialogue_words: usize,
+}
+
+/// What a quote mark does, after quote resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuoteRole {
+    Open,
+    Close,
+    /// A single mark that is really an apostrophe (dogs', runnin').
+    Apostrophe,
+    /// Not resolved: a nested quote or an unpaired mark.
+    Unresolved,
+}
+
+/// A quote character in the original text (double or single, straight or curly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuoteMark {
+    pub span: Span,
+    pub para: usize,
+    pub double: bool,
+    pub role: QuoteRole,
 }
 
 #[derive(Debug, Clone)]
 pub struct Doc {
     pub len: usize,
     pub quote_style: QuoteStyle,
+    /// Every quote mark token, in order.
+    pub quotes: Vec<QuoteMark>,
     pub paragraphs: Vec<Paragraph>,
     pub sentences: Vec<Sentence>,
     pub words: Vec<Word>,
@@ -142,7 +167,7 @@ enum Block {
     SceneBreak,
 }
 
-fn is_scene_break(line: &str) -> bool {
+pub(crate) fn is_scene_break(line: &str) -> bool {
     let t = line.trim();
     if t.is_empty() {
         return false;
@@ -156,7 +181,7 @@ fn is_scene_break(line: &str) -> bool {
         && matches!(chars[0], '*' | '-' | '_' | '~' | '#' | '=' | '•' | '·')
 }
 
-fn is_heading(line: &str) -> bool {
+pub(crate) fn is_heading(line: &str) -> bool {
     let t = line.trim_start();
     let hashes = t.chars().take_while(|&c| c == '#').count();
     (1..=6).contains(&hashes) && t[hashes..].starts_with(' ')
@@ -372,7 +397,7 @@ struct Tok {
     after_alnum: bool,
 }
 
-const ELISIONS: &[&str] = &[
+pub(crate) const ELISIONS: &[&str] = &[
     "cause", "cos", "coz", "em", "til", "tis", "twas", "bout", "cept", "fore", "n", "nuff", "round", "scuse",
 ];
 
@@ -811,6 +836,7 @@ pub fn parse(src: &str, style: QuoteStyle) -> Doc {
     let mut doc = Doc {
         len: src.len(),
         quote_style: style,
+        quotes: Vec::new(),
         paragraphs: Vec::new(),
         sentences: Vec::new(),
         words: Vec::new(),
@@ -838,6 +864,17 @@ pub fn parse(src: &str, style: QuoteStyle) -> Doc {
             let e = cs[b - 1].off + cs[b - 1].len;
             (s, e.max(s))
         };
+        for (k, t) in toks.iter().enumerate() {
+            if let TK::Quote(q, _) = t.kind {
+                let role = match role[k] {
+                    Role::Open => QuoteRole::Open,
+                    Role::Close => QuoteRole::Close,
+                    Role::Apostrophe => QuoteRole::Apostrophe,
+                    Role::None => QuoteRole::Unresolved,
+                };
+                doc.quotes.push(QuoteMark { span: span_of(t.a, t.b), para: pi, double: q == Q::Double, role });
+            }
+        }
         let pw0 = doc.words.len();
         let ps0 = doc.sentences.len();
         let mut para_dialogue = 0;
@@ -931,6 +968,7 @@ pub fn parse(src: &str, style: QuoteStyle) -> Doc {
         doc.paragraphs.push(Paragraph {
             span: span_of(first.a, last.b),
             scene: *scene,
+            style: para_style,
             words: (pw0, doc.words.len()),
             sentences: (ps0, doc.sentences.len()),
             dialogue_words: para_dialogue,

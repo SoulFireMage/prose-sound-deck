@@ -1,0 +1,11 @@
+You are re-checking fixes in a Rust workspace at C:\ProseStylist (read-only: do not edit files, run no network calls, and never read ~/.prosedeck/keys.toml or print any API key).
+
+Earlier you reviewed the P1 code (mix engine, transforms, providers, CLI). Your findings are in debate/reviews/REVIEW_FILE. The author says every finding is now fixed. Relevant files:
+- crates/deck-core/src/transform.rs (+ transform/tests.rs)
+- crates/deck-core/src/mix.rs (+ mix/tests.rs), preset.rs, profile.rs
+- crates/deck-mix/src/provider.rs, lib.rs, tests.rs
+- crates/deck-cli/src/cmds.rs, main.rs
+
+Also new since your review: (a) the gate restores a single paragraph that fails a hard check instead of reverting the whole island, unless the reply is malformed or more than half the changed paragraphs fail; (b) every provider gets 6144 tokens of reasoning headroom in max_tokens and the reservation prices that whole allowance; (c) OpenRouter receives reasoning.effort when the preset sets effort; (d) built-in Anthropic list prices are used when a preset gives none.
+
+For each of your original findings, say FIXED, PARTLY or NOT FIXED with one line of evidence (file:line). Then list any NEW blocking bug introduced by the fixes, with a concrete failing input. Be brief. End with one line: VERDICT: ready to commit | fix first (list).

@@ -1,0 +1,32 @@
+# An example mix preset: less nearby repetition, a little more variety in sentence length.
+# Run:  deck mix chapter.md --preset examples/tighten.toml --dry-run
+name = "tighten"
+
+[[target]]
+signal = "echo.near"          # nearby repetition of word stems
+delta = -1.0                  # move down by one robust standard deviation of this chapter
+tolerance = 0.5               # anywhere within half a deviation of the aim counts as met
+
+[[target]]
+signal = "sentence.contrast"  # change in length between neighbouring sentences
+stream = "narration"
+delta = 0.75
+weight = 0.5                  # matters half as much as the first target
+
+[transforms]
+# The safe rules run by default. Switch on opinionated ones by name:
+enable = ["tag.said_bookism", "tag.drop_adverb"]
+locked = []                   # literal strings that must never be edited
+
+[mix]
+scope = "flagged"             # rewrite only the paragraphs that need it ("full" rewrites everything)
+repair = 1                    # one more call for paragraphs the score gate rejected
+max_calls = 6
+max_cost = 0.50               # in the currency of the prices below
+
+[provider]
+name = "anthropic"            # anthropic, openrouter, openai or replay
+model = "claude-opus-5-5"
+effort = "medium"
+price_in_per_mtok = 4.0
+price_out_per_mtok = 20.0

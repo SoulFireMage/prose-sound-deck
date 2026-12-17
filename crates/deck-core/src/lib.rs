@@ -8,9 +8,13 @@ pub mod catalogue;
 pub mod config;
 pub mod g2p;
 pub mod lexicon;
+pub mod mix;
 pub mod phon;
+pub mod preset;
+pub mod profile;
 pub mod stats;
 pub mod text;
+pub mod transform;
 
 pub use analysis::{analyze, Report};
 pub use config::Config;

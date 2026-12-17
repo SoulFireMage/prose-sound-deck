@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 deck-core = { path = "../deck-core" }
+deck-mix = { path = "../deck-mix" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

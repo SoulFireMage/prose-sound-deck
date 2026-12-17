@@ -1,0 +1,15 @@
+[package]
+name = "deck-mix"
+description = "Prose Sound Deck mixing: LLM provider clients (OpenRouter, Anthropic, OpenAI-compatible), reply cache and the one-shot run."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+deck-core = { path = "../deck-core" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+sha2.workspace = true
+ureq = { version = "2", features = ["json"] }
