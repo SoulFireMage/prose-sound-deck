@@ -1,0 +1,255 @@
+//! Numeric fixtures: hand-calculated expected values for the P0 signals.
+
+use super::*;
+use crate::lexicon::tests::mini;
+use crate::phon::parse_pron;
+
+fn lex() -> Lexicon {
+    let mut lx = mini();
+    // Give the toy dictionary a realistic onset table for the alliteration fixtures.
+    for c in ["S T R", "S P R", "T R", "S T", "S P", "S", "T", "K", "D", "B L", "B", "L", "R", "P", "P L", "G L"] {
+        lx.legal_onsets.insert(parse_pron(c).unwrap().iter().map(|x| x.id).collect());
+    }
+    lx
+}
+
+fn cfg() -> Config {
+    Config { streams: vec![Stream::All], smooth: 1, ..Config::default() }
+}
+
+fn values(r: &Report, id: &str, stream: &str) -> Vec<Option<f64>> {
+    r.signals[id].streams[stream].samples.iter().map(|s| s.value).collect()
+}
+
+fn one(r: &Report, id: &str) -> Option<f64> {
+    let v = values(r, id, "all");
+    assert_eq!(v.len(), 1, "{id} should have exactly one sample, got {v:?}");
+    v[0]
+}
+
+fn approx(a: Option<f64>, b: f64) {
+    let a = a.expect("value should not be null");
+    assert!((a - b).abs() < 1e-6, "expected {b}, got {a}");
+}
+
+#[test]
+fn consonant_texture() {
+    // black = B L AE1 K, cat = K AE1 T: consonants B L K K T; stops B K K T; sonorant L.
+    let c = Config { window_words: 2, window_stride: 2, ..cfg() };
+    let r = analyze("black cat", &lex(), &c).unwrap();
+    approx(one(&r, "sound.hardness"), (4.0 - 1.0) / 5.0);
+    approx(one(&r, "sound.stop_frac"), 0.8);
+    approx(one(&r, "sound.sonorant_frac"), 0.2);
+    approx(one(&r, "sound.fric_frac"), 0.0);
+    approx(one(&r, "sound.sibilant_frac"), 0.0);
+    let s = &r.signals["sound.hardness"].streams["all"].samples[0];
+    assert_eq!(s.n, 5);
+    assert_eq!(s.coverage.as_ref().unwrap()["dict"], 2);
+}
+
+#[test]
+fn too_few_consonants_is_null_not_zero() {
+    let c = Config { window_words: 2, window_stride: 2, ..cfg() };
+    let r = analyze("a tree", &lex(), &c).unwrap(); // T R: 2 consonants < 4
+    assert_eq!(one(&r, "sound.hardness"), None);
+}
+
+#[test]
+fn assonance_distance_weighted() {
+    // the(stop) cat(AE) black(AE) dog(AO): pairs cat-black d=1 match, cat-dog d=2, black-dog d=1.
+    // R = 1 / (1 + 0.5 + 1) = 0.4
+    let c = Config { window_words: 4, window_stride: 4, ..cfg() };
+    let r = analyze("the cat black dog", &lex(), &c).unwrap();
+    approx(one(&r, "sound.assonance"), 0.4);
+    assert_eq!(r.signals["sound.assonance"].streams["all"].samples[0].n, 3);
+    approx(one(&r, "sound.assonance_same_word"), 0.0);
+}
+
+#[test]
+fn same_word_pairs_are_separate() {
+    // dark dark dark: assonance has no eligible pairs (same word); same_word R = 1.
+    let c = Config { window_words: 4, window_stride: 4, ..cfg() };
+    let r = analyze("dark dark dark", &lex(), &c).unwrap();
+    assert_eq!(one(&r, "sound.assonance"), None);
+    approx(one(&r, "sound.assonance_same_word"), 1.0);
+}
+
+#[test]
+fn alliteration_stressed_onsets() {
+    // street (S T R), strong (S T R), string (S T R): every pair matches fully.
+    let c = Config { window_words: 3, window_stride: 3, ..cfg() };
+    let r = analyze("street strong string", &lex(), &c).unwrap();
+    approx(one(&r, "sound.alliteration"), 1.0);
+    // street (S T R), spray (S P R), tree (T R):
+    // street-spray d=1 first phoneme only = 0.5; street-tree d=2 = 0; spray-tree d=1 = 0.
+    // R = 0.5 / (1 + 0.5 + 1) = 0.2
+    let r = analyze("street spray tree", &lex(), &c).unwrap();
+    approx(one(&r, "sound.alliteration"), 0.2);
+    // Word-initial baseline: S, S, T -> street-spray match (d=1): 1 / 2.5 = 0.4
+    approx(one(&r, "sound.alliteration_initial"), 0.4);
+}
+
+#[test]
+fn consonance_final_consonants() {
+    // cat (T), street (T), dog (G): cat-street d=1 match; cat-dog d=2; street-dog d=1. R = 0.4
+    let c = Config { window_words: 3, window_stride: 3, ..cfg() };
+    let r = analyze("cat street dog", &lex(), &c).unwrap();
+    approx(one(&r, "sound.consonance"), 0.4);
+}
+
+#[test]
+fn syllabic_weight() {
+    // the(1, stopword) distant(2) happy(2) cat(1): content mean = 5/3; mono = 2/4.
+    let c = Config { window_words: 4, window_stride: 4, ..cfg() };
+    let r = analyze("the distant happy cat", &lex(), &c).unwrap();
+    approx(one(&r, "word.syllables_mean"), 5.0 / 3.0);
+    approx(one(&r, "word.mono_frac"), 0.5);
+}
+
+#[test]
+fn sentence_length_and_contrast() {
+    // Lengths 2, 4, 1. contrast(1) = |4-2| / mean(2,4) = 2/3; contrast(2) = |1-4| / mean(2,4,1) = 9/7.
+    let r = analyze("One two. One two three four. One.", &lex(), &cfg()).unwrap();
+    let len = values(&r, "sentence.length", "all");
+    assert_eq!(len, vec![Some(2.0), Some(4.0), Some(1.0)]);
+    let con = values(&r, "sentence.contrast", "all");
+    assert_eq!(con[0], None);
+    approx(con[1], 2.0 / 3.0);
+    approx(con[2], 9.0 / 7.0);
+}
+
+#[test]
+fn contrast_resets_at_scene_breaks() {
+    let r = analyze("One two.\n\n***\n\nOne two three four.", &lex(), &cfg()).unwrap();
+    assert_eq!(values(&r, "sentence.contrast", "all"), vec![None, None]);
+}
+
+#[test]
+fn pause_density_weighted() {
+    // 3 words, comma (1.0) + semicolon (1.5) = 2.5 weighted -> 2.5 * 100 / 3.
+    let r = analyze("Cold, sharp; done.", &lex(), &cfg()).unwrap();
+    approx(values(&r, "pause.density", "all")[0], 250.0 / 3.0);
+    approx(values(&r, "pause.comma", "all")[0], 100.0 / 3.0);
+    approx(values(&r, "pause.span_mean", "all")[0], 1.0);
+}
+
+#[test]
+fn echo_bands() {
+    // stone at 0 and 5: distance 5 is inside the near band (5..30). 6 eligible words.
+    let c = Config { passage_words: 10, ..cfg() };
+    let r = analyze("stone dark deep cat dog stone", &lex(), &c).unwrap();
+    approx(one(&r, "echo.near"), 1.0 / 6.0);
+    approx(one(&r, "echo.exact_near"), 1.0 / 6.0);
+    approx(one(&r, "echo.far"), 0.0);
+    // Distance 4 is too close to count as an echo.
+    let r = analyze("stone dark deep cat stone", &lex(), &c).unwrap();
+    approx(one(&r, "echo.near"), 0.0);
+    // Stems match across inflections; exact forms do not.
+    let r = analyze("stones dark deep cat dog stone", &lex(), &c).unwrap();
+    approx(one(&r, "echo.near"), 1.0 / 6.0);
+    approx(one(&r, "echo.exact_near"), 0.0);
+}
+
+#[test]
+fn concreteness_mean_and_unavailable() {
+    let c = Config { passage_words: 10, ..cfg() };
+    let r = analyze("stone truth glide stone truth", &lex(), &c).unwrap();
+    assert_eq!(r.resources["concreteness"], "resource_unavailable");
+    assert_eq!(r.signals["lex.concreteness"].unavailable, Some("resource_unavailable"));
+
+    let mut lx = lex();
+    lx.load_concreteness("Word\tBigram\tConc.M\nstone\t0\t4.97\ntruth\t0\t1.96\nglide\t0\t3.5\na1\t0\t1\na2\t0\t1\na3\t0\t1\na4\t0\t1\na5\t0\t1\na6\t0\t1\na7\t0\t1\n").unwrap();
+    let r = analyze("stone truth glide stone truth", &lx, &c).unwrap();
+    approx(one(&r, "lex.concreteness"), (4.97 + 1.96 + 3.5 + 4.97 + 1.96) / 5.0);
+}
+
+#[test]
+fn dialogue_share_and_paragraph_rate() {
+    let c = Config { passage_words: 10, page_window_words: 10, ..cfg() };
+    // 10 words, 4 inside quotes.
+    let r = analyze("\"Go now, please go,\" she said to him at last.", &lex(), &c).unwrap();
+    approx(one(&r, "page.dialogue_frac"), 0.4);
+    // Paragraph 0 (4 words, dialogue) and paragraph 1 (7 words) -> window of 10 words holds
+    // both paragraph starts, one with dialogue: 1 * 1000 / 10.
+    let r = analyze("\"Hi,\" she said loudly.\n\nThe room was dark and very cold.", &lex(), &c).unwrap();
+    approx(one(&r, "page.dialogue_paras_per_1k"), 100.0);
+    assert_eq!(values(&r, "page.para_words", "all"), vec![Some(4.0), Some(7.0)]);
+}
+
+#[test]
+fn names_are_detected_and_masked() {
+    let c = Config { window_words: 4, window_stride: 4, ..cfg() };
+    let r = analyze("Kaelen ran. Then Kaelen stopped.", &lex(), &c).unwrap();
+    assert_eq!(r.document.names, vec!["kaelen".to_string()]);
+    let r2 = analyze("Kaelen ran. Then Kaelen stopped.", &lex(), &Config { exclude_names: false, ..c }).unwrap();
+    assert!(r2.document.names.is_empty());
+}
+
+#[test]
+fn filtered_streams_do_not_straddle_excluded_text() {
+    // Narration words: "she said" (2) and "and then she left" (4). With an 8-word window
+    // neither run reaches half the window... so use 4: only the second run gives a window.
+    let c = Config { window_words: 4, window_stride: 4, streams: vec![Stream::Narration], ..cfg() };
+    let src = "\"Go now please go\" she said \"and you too\" and then she left";
+    let r = analyze(src, &lex(), &c).unwrap();
+    let s = &r.signals["word.mono_frac"].streams["narration"].samples;
+    // Run 1 "she said" has 2 words = half of 4, so it is kept; run 2 has 4 words.
+    assert_eq!(s.len(), 2);
+    assert_eq!(&src[s[0].span[0]..s[0].span[1]], "she said");
+    assert_eq!(&src[s[1].span[0]..s[1].span[1]], "and then she left");
+    // With bridging, the narration words form one run of 6.
+    let r = analyze(src, &lex(), &Config { stream_bridge: true, ..c }).unwrap();
+    assert_eq!(r.signals["word.mono_frac"].streams["narration"].samples.len(), 2);
+    assert_eq!(r.signals["word.mono_frac"].streams["narration"].samples[0].n, 4);
+}
+
+#[test]
+fn page_signals_only_for_all_stream() {
+    let r = analyze("Some words here.", &lex(), &Config::default()).unwrap();
+    let s = &r.signals["page.para_words"].streams;
+    assert!(s.contains_key("all") && !s.contains_key("narration"));
+}
+
+#[test]
+fn signal_filter_and_no_samples() {
+    let c = Config { signals: vec!["sentence.".into()], include_samples: false, ..cfg() };
+    let r = analyze("One two. Three.", &lex(), &c).unwrap();
+    assert_eq!(r.signals.keys().copied().collect::<Vec<_>>(), vec!["sentence.contrast", "sentence.length"]);
+    assert!(r.signals["sentence.length"].streams["all"].samples.is_empty());
+    assert_eq!(r.signals["sentence.length"].streams["all"].summary.samples, 2);
+}
+
+#[test]
+fn config_rejects_unknown_keys_and_bad_values() {
+    assert!(toml::from_str::<Config>("windw_words = 3").is_err());
+    let bad = Config { window_words: 1, ..Config::default() };
+    assert!(analyze("x", &lex(), &bad).is_err());
+}
+
+#[test]
+fn config_hash_ignores_output_only_fields() {
+    let a = analyze("One.", &lex(), &cfg()).unwrap();
+    let b = analyze("One.", &lex(), &Config { include_samples: false, signals: vec!["x".into()], ..cfg() }).unwrap();
+    let c = analyze("One.", &lex(), &Config { window_words: 9, ..cfg() }).unwrap();
+    assert_eq!(a.version.config_hash, b.version.config_hash);
+    assert_ne!(a.version.config_hash, c.version.config_hash);
+}
+
+#[test]
+fn every_catalogue_signal_is_produced() {
+    let mut lx = lex();
+    lx.load_concreteness("w,s\nstone,5\ncat,5\ndog,5\nd1,1\nd2,1\nd3,1\nd4,1\nd5,1\nd6,1\nd7,1\n").unwrap();
+    let r = analyze("The cat sat. The dog ran.", &lx, &Config::default()).unwrap();
+    for m in crate::catalogue::CATALOGUE {
+        assert!(r.signals.contains_key(m.id), "missing {}", m.id);
+    }
+    assert_eq!(r.signals.len(), crate::catalogue::CATALOGUE.len());
+}
+
+#[test]
+fn deterministic_output() {
+    let src = "\"Wait,\" Kaelen said. The stone stairs stank of tallow and old smoke.";
+    let a = serde_json::to_string(&analyze(src, &lex(), &Config::default()).unwrap()).unwrap();
+    let b = serde_json::to_string(&analyze(src, &lex(), &Config::default()).unwrap()).unwrap();
+    assert_eq!(a, b);
+}

@@ -1,0 +1,13 @@
+Round 2 of the Prose Sound Deck design debate.
+Read, in the current directory:
+  debate/context.md
+  debate/round1_claude.md, debate/round1_neon.md, debate/round1_astra.md   (all three Round 1 positions)
+  debate/spec_v2.md   (Claude's merged draft)
+
+Write your Round 2 response as Markdown, under about 1000 words:
+1. Answer the five open questions in section 11 of spec_v2.md. Take a position on each and give your reason.
+2. List anything in spec_v2 that is wrong, missing, or over-built. Be specific: quote the section number.
+3. Where the other reviewer (Neon or Astra) disagreed with you in Round 1, say whether spec_v2 resolved it acceptably, or argue your case once more.
+4. End with one line: "Ready to build P0: yes/no", and if no, what must change first.
+
+Do not edit or create any files. Print the response only.

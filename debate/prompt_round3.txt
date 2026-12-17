@@ -1,0 +1,15 @@
+Round 3 (final sign-off) of the Prose Sound Deck design debate.
+Read in the current directory: debate/context.md, then spec_v2.md (the final merged spec v2.1).
+Your Round 2 review is in debate/round2_neon.md or debate/round2_astra.md, if you need it.
+
+New since Round 2: The author (the owner) asked for two things:
+ (a) Where a change can be made programmatically, do it: see the deterministic transforms in section 8.4.
+ (b) A one-shot mode: a host program sends a chapter plus a preset of slider settings and gets one complete best-guess rewrite back, with no approvals and at minimum cost. See sections 8.3 and 8.5. Review mode is kept for another host program.
+
+Write a Round 3 response in Markdown, under about 800 words:
+1. Check whether your Round 2 points were resolved in spec_v2.md. List any that were dropped or got wrong.
+2. Critique section 8.4: which transforms are unsafe, wrongly classed (safe/opinionated), or missing? Name concrete failure cases.
+3. Critique section 8.5 one-shot: will it give good results cheaply? What is the biggest quality or cost risk, and the fix?
+4. End with one line: "Sign-off: yes" or "Sign-off: no — <the blocking change>".
+
+Do not edit or create any files. Print the response only.

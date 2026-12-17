@@ -1,0 +1,19 @@
+[package]
+name = "deck-cli"
+description = "The `deck` command-line tool for the Prose Sound Deck."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "deck"
+path = "src/main.rs"
+
+[dependencies]
+deck-core = { path = "../deck-core" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+clap.workspace = true
+anyhow.workspace = true

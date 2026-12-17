@@ -1,0 +1,418 @@
+//! `deck`: the Prose Sound Deck command-line tool (P0: `analyze`, `signals`, `config`).
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use deck_core::analysis::Report;
+use deck_core::config::BreakAt;
+use deck_core::{catalogue, Config, Lexicon, QuoteStyle, Stream};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Parser)]
+#[command(name = "deck", version, about = "Prose Sound Deck: measure the sound and shape of prose.")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once per run
+enum Cmd {
+    /// Analyse a chapter and output signal waveforms.
+    Analyze(AnalyzeArgs),
+    /// List every signal with its meaning, unit and grain.
+    Signals {
+        /// Output JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the default configuration as TOML (a starting point for deck.toml).
+    Config,
+    /// Show how a text is split into sentences and tagged (narration or dialogue), for checking.
+    Segments {
+        /// Input file, or - for standard input.
+        input: String,
+        #[arg(long, value_enum)]
+        quote_style: Option<QuoteArg>,
+        /// Mark each word inside quotes with ⟨ ⟩ to show the dialogue stream.
+        #[arg(long)]
+        words: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum Format {
+    Json,
+    Csv,
+    Table,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum QuoteArg {
+    Double,
+    Single,
+    Auto,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum StreamArg {
+    All,
+    Narration,
+    Dialogue,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum BreakArg {
+    Scene,
+    Paragraph,
+}
+
+#[derive(Args)]
+struct AnalyzeArgs {
+    /// Input file (UTF-8 text or Markdown), or - for standard input.
+    input: String,
+    /// Configuration file (TOML). ./deck.toml is used automatically if present.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Asset folder containing cmudict.dict (and optionally concreteness.txt).
+    #[arg(long, env = "PROSEDECK_ASSETS")]
+    assets: Option<PathBuf>,
+    /// Concreteness lexicon (Brysbaert format). Defaults to <assets>/concreteness.txt if present.
+    #[arg(long)]
+    concreteness: Option<PathBuf>,
+    /// Project pronunciation overrides (TOML).
+    #[arg(long)]
+    pronounce: Option<PathBuf>,
+    /// Project names list (one per line).
+    #[arg(long)]
+    names: Option<PathBuf>,
+    #[arg(long, value_enum)]
+    quote_style: Option<QuoteArg>,
+    /// Streams to compute (comma-separated).
+    #[arg(long, value_enum, value_delimiter = ',')]
+    stream: Option<Vec<StreamArg>>,
+    /// Signal id prefixes to output (comma-separated), e.g. sound.,sentence.length
+    #[arg(long, value_delimiter = ',')]
+    signals: Option<Vec<String>>,
+    #[arg(long)]
+    window_words: Option<usize>,
+    #[arg(long)]
+    window_stride: Option<usize>,
+    #[arg(long, value_enum)]
+    window_break_at: Option<BreakArg>,
+    #[arg(long)]
+    passage_words: Option<usize>,
+    #[arg(long)]
+    page_window_words: Option<usize>,
+    #[arg(long)]
+    smooth: Option<usize>,
+    #[arg(long)]
+    contrast_window: Option<usize>,
+    /// Keep proper nouns in recurrence, syllable, echo and concreteness signals.
+    #[arg(long)]
+    include_names: bool,
+    /// Keep stopwords in the sound-recurrence signals.
+    #[arg(long)]
+    keep_stopwords: bool,
+    /// Let filtered-stream windows bridge excluded material.
+    #[arg(long)]
+    stream_bridge: bool,
+    /// Output summaries only, without per-sample arrays.
+    #[arg(long)]
+    no_samples: bool,
+    #[arg(long, value_enum, default_value = "json")]
+    format: Format,
+    /// Write output to this file instead of standard output.
+    #[arg(long, short)]
+    out: Option<PathBuf>,
+    /// Compact JSON (no indentation).
+    #[arg(long)]
+    compact: bool,
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("deck: error: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Analyze(a) => analyze(a),
+        Cmd::Signals { json } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(catalogue::CATALOGUE)?);
+            } else {
+                for m in catalogue::CATALOGUE {
+                    println!("{:<28} {:<24} {:<10} {}", m.id, m.family, m.grain.split(' ').next().unwrap_or(""), m.description);
+                }
+            }
+            Ok(())
+        }
+        Cmd::Config => {
+            print!("{}", toml::to_string_pretty(&Config::default())?);
+            Ok(())
+        }
+        Cmd::Segments { input, quote_style, words } => {
+            let src = read_input(&input)?;
+            let style = quote_style.map(quote_arg).unwrap_or(QuoteStyle::Auto);
+            let doc = deck_core::text::parse(&src, style);
+            println!("quote style: {:?}  scenes: {}  paragraphs: {}  sentences: {}", doc.quote_style, doc.scenes, doc.paragraphs.len(), doc.sentences.len());
+            let mut last_para = usize::MAX;
+            for (i, s) in doc.sentences.iter().enumerate() {
+                if s.para != last_para {
+                    println!();
+                    last_para = s.para;
+                }
+                let tag = if s.stream() == Stream::Dialogue { "DLG " } else { "narr" };
+                let text = if words {
+                    doc.words[s.words.0..s.words.1]
+                        .iter()
+                        .map(|w| if w.dialogue { format!("⟨{}⟩", w.text) } else { w.text.clone() })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                } else {
+                    doc.sentence_text(&src, i).replace('\n', " ")
+                };
+                println!("{i:>4} s{} p{:<3} {tag} {:>3}w  {text}", s.scene, s.para, s.len());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn quote_arg(q: QuoteArg) -> QuoteStyle {
+    match q {
+        QuoteArg::Double => QuoteStyle::Double,
+        QuoteArg::Single => QuoteStyle::Single,
+        QuoteArg::Auto => QuoteStyle::Auto,
+    }
+}
+
+fn read_input(input: &str) -> Result<String> {
+    if input == "-" {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s).context("reading standard input")?;
+        Ok(s)
+    } else {
+        read(Path::new(input))
+    }
+}
+
+fn find_assets(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = explicit {
+        if p.join("cmudict.dict").is_file() {
+            return Ok(p);
+        }
+        bail!("no cmudict.dict in {}", p.display());
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("assets"));
+            candidates.push(dir.join("../../assets")); // target/{debug,release} inside the repo
+        }
+    }
+    candidates.push(PathBuf::from("assets"));
+    for c in &candidates {
+        if c.join("cmudict.dict").is_file() {
+            return Ok(c.clone());
+        }
+    }
+    bail!(
+        "could not find assets/cmudict.dict. Run scripts/fetch-assets.ps1, or pass --assets <dir> (or set PROSEDECK_ASSETS)"
+    )
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+}
+
+fn build_config(a: &AnalyzeArgs) -> Result<Config> {
+    let mut cfg = Config::default();
+    let file = a.config.clone().or_else(|| Some(PathBuf::from("deck.toml")).filter(|p| p.is_file()));
+    if let Some(f) = file {
+        cfg = toml::from_str(&read(&f)?).with_context(|| format!("parsing {}", f.display()))?;
+    }
+    if let Some(q) = a.quote_style {
+        cfg.quote_style = quote_arg(q);
+    }
+    if let Some(s) = &a.stream {
+        cfg.streams = s
+            .iter()
+            .map(|x| match x {
+                StreamArg::All => Stream::All,
+                StreamArg::Narration => Stream::Narration,
+                StreamArg::Dialogue => Stream::Dialogue,
+            })
+            .collect();
+    }
+    if let Some(s) = &a.signals {
+        cfg.signals = s.clone();
+    }
+    macro_rules! set {
+        ($f:ident) => {
+            if let Some(v) = a.$f {
+                cfg.$f = v;
+            }
+        };
+    }
+    set!(window_words);
+    set!(window_stride);
+    set!(passage_words);
+    set!(page_window_words);
+    set!(smooth);
+    set!(contrast_window);
+    if let Some(b) = a.window_break_at {
+        cfg.window_break_at = match b {
+            BreakArg::Scene => BreakAt::Scene,
+            BreakArg::Paragraph => BreakAt::Paragraph,
+        };
+    }
+    if a.include_names {
+        cfg.exclude_names = false;
+    }
+    if a.keep_stopwords {
+        cfg.exclude_stopwords = false;
+    }
+    if a.stream_bridge {
+        cfg.stream_bridge = true;
+    }
+    if a.no_samples {
+        cfg.include_samples = false;
+    }
+    cfg.validate().map_err(anyhow::Error::msg)?;
+    Ok(cfg)
+}
+
+fn analyze(a: AnalyzeArgs) -> Result<()> {
+    let t0 = Instant::now();
+    let cfg = build_config(&a)?;
+    let assets = find_assets(a.assets.clone())?;
+    // Lossy decoding: the classic cmudict-0.7b file is Latin-1, the cmusphinx .dict is UTF-8.
+    let dict_path = assets.join("cmudict.dict");
+    let dict_bytes = std::fs::read(&dict_path).with_context(|| format!("reading {}", dict_path.display()))?;
+    let mut lex = Lexicon::from_cmudict(&String::from_utf8_lossy(&dict_bytes)).map_err(anyhow::Error::msg)?;
+    match &a.concreteness {
+        Some(p) => lex.load_concreteness(&read(p)?).map_err(anyhow::Error::msg)?,
+        None => {
+            let p = assets.join("concreteness.txt");
+            if p.is_file() {
+                lex.load_concreteness(&read(&p)?).map_err(anyhow::Error::msg)?;
+            }
+        }
+    }
+    if let Some(p) = &a.pronounce {
+        lex.load_overrides(&read(p)?).map_err(anyhow::Error::msg)?;
+    }
+    if let Some(p) = &a.names {
+        lex.load_names(&read(p)?);
+    }
+    let t_load = t0.elapsed();
+
+    let src = read_input(&a.input)?;
+    let t1 = Instant::now();
+    let report = deck_core::analyze(&src, &lex, &cfg).map_err(anyhow::Error::msg)?;
+    let t_analyse = t1.elapsed();
+
+    let text = match a.format {
+        Format::Json => {
+            if a.compact {
+                serde_json::to_string(&report)?
+            } else {
+                serde_json::to_string_pretty(&report)?
+            }
+        }
+        Format::Csv => to_csv(&report),
+        Format::Table => to_table(&report),
+    };
+    match &a.out {
+        Some(p) => std::fs::write(p, text).with_context(|| format!("writing {}", p.display()))?,
+        None => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(text.as_bytes())?;
+            out.write_all(b"\n")?;
+        }
+    }
+    eprintln!(
+        "deck: {} words, {} sentences; assets {} ms, analysis {} ms",
+        report.document.words,
+        report.document.sentences,
+        t_load.as_millis(),
+        t_analyse.as_millis()
+    );
+    Ok(())
+}
+
+fn fmt(v: Option<f64>) -> String {
+    v.map(|x| format!("{x}")).unwrap_or_default()
+}
+
+fn to_csv(r: &Report) -> String {
+    let mut s = String::from("signal,stream,index,start,end,sentence_from,sentence_to,paragraph_from,paragraph_to,scene,value,smoothed,n\n");
+    for (id, sig) in &r.signals {
+        for (stream, series) in &sig.streams {
+            for (i, x) in series.samples.iter().enumerate() {
+                s.push_str(&format!(
+                    "{id},{stream},{i},{},{},{},{},{},{},{},{},{},{}\n",
+                    x.span[0],
+                    x.span[1],
+                    x.sentences[0],
+                    x.sentences[1],
+                    x.paragraphs[0],
+                    x.paragraphs[1],
+                    x.scene,
+                    fmt(x.value),
+                    fmt(series.smoothed.get(i).copied().flatten()),
+                    x.n
+                ));
+            }
+        }
+    }
+    s
+}
+
+fn to_table(r: &Report) -> String {
+    let d = &r.document;
+    let mut s = format!(
+        "words {}  sentences {}  paragraphs {}  scenes {}  quote style {:?}  dialogue share {}\n",
+        d.words,
+        d.sentences,
+        d.paragraphs,
+        d.scenes,
+        d.quote_style,
+        fmt(d.dialogue_word_frac)
+    );
+    s.push_str(&format!("pronunciation sources: {:?}\n", d.coverage));
+    if !d.guessed_words.is_empty() {
+        let g: Vec<String> = d.guessed_words.iter().take(15).map(|(w, n)| format!("{w}×{n}")).collect();
+        s.push_str(&format!("guessed pronunciations: {}\n", g.join(", ")));
+    }
+    if !d.names.is_empty() {
+        s.push_str(&format!("names masked: {}\n", d.names.join(", ")));
+    }
+    s.push_str(&format!("\n{:<28} {:<10} {:>7} {:>5} {:>9} {:>9} {:>9} {:>9}\n", "signal", "stream", "samples", "null", "median", "p10", "p90", "mean"));
+    for (id, sig) in &r.signals {
+        if let Some(u) = sig.unavailable {
+            s.push_str(&format!("{id:<28} {u}\n"));
+            continue;
+        }
+        for (stream, series) in &sig.streams {
+            let m = &series.summary;
+            let f = |v: Option<f64>| v.map(|x| format!("{x:.3}")).unwrap_or_else(|| "-".into());
+            s.push_str(&format!(
+                "{id:<28} {stream:<10} {:>7} {:>5} {:>9} {:>9} {:>9} {:>9}\n",
+                m.samples,
+                m.nulls,
+                f(m.median),
+                f(m.p10),
+                f(m.p90),
+                f(m.mean)
+            ));
+        }
+    }
+    s
+}

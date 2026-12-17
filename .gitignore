@@ -1,0 +1,6 @@
+/target/
+# Data assets are downloaded by scripts/fetch-assets.ps1 and not redistributed.
+/assets/
+# Trial runs on real manuscripts stay local.
+/trials/
+*.local.toml

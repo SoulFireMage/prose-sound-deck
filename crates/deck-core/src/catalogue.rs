@@ -1,0 +1,91 @@
+//! The signal catalogue (spec §5.1 and §6): every P0 signal and what it means.
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SignalMeta {
+    pub id: &'static str,
+    pub family: &'static str,
+    pub unit: &'static str,
+    pub range: [Option<f64>; 2],
+    /// What a higher value means.
+    pub direction: &'static str,
+    pub grain: &'static str,
+    pub tier: u8,
+    pub status: &'static str,
+    pub needs: &'static str,
+    /// What the sample's `n` counts.
+    pub n: &'static str,
+    /// Streams the signal is computed for.
+    pub streams: &'static str,
+    pub description: &'static str,
+}
+
+#[allow(clippy::too_many_arguments)] // a table-row constructor; named fields would triple the table
+const fn m(
+    id: &'static str,
+    family: &'static str,
+    unit: &'static str,
+    lo: Option<f64>,
+    hi: Option<f64>,
+    direction: &'static str,
+    grain: &'static str,
+    n: &'static str,
+    streams: &'static str,
+    description: &'static str,
+) -> SignalMeta {
+    SignalMeta {
+        id,
+        family,
+        unit,
+        range: [lo, hi],
+        direction,
+        grain,
+        tier: 1,
+        status: "core",
+        needs: "none",
+        n,
+        streams,
+        description,
+    }
+}
+
+const W: &str = "word window (window_words, window_stride)";
+const P: &str = "passage window (passage_words)";
+const ANY: &str = "all, narration, dialogue";
+
+pub const CATALOGUE: &[SignalMeta] = &[
+    m("sound.stop_frac", "1 consonant texture", "fraction", Some(0.0), Some(1.0), "more stops and affricates (P B T D K G CH JH)", W, "consonant phonemes", ANY, "Stops and affricates as a share of all consonants."),
+    m("sound.fric_frac", "1 consonant texture", "fraction", Some(0.0), Some(1.0), "more fricatives (F V TH DH S Z SH ZH HH)", W, "consonant phonemes", ANY, "Fricatives as a share of all consonants."),
+    m("sound.sonorant_frac", "1 consonant texture", "fraction", Some(0.0), Some(1.0), "more sonorants (L R M N NG W Y)", W, "consonant phonemes", ANY, "Nasals, liquids and glides as a share of all consonants."),
+    m("sound.sibilant_frac", "1 consonant texture", "fraction", Some(0.0), Some(1.0), "more hiss (S Z SH ZH)", W, "consonant phonemes", ANY, "Sibilants as a share of all consonants."),
+    m("sound.hardness", "1 consonant texture", "index", Some(-1.0), Some(1.0), "harder, more percussive", W, "consonant phonemes", ANY, "(stops + affricates − sonorants) / all consonants."),
+    m("sound.assonance", "2 vowel resonance", "R", Some(0.0), Some(1.0), "more internal vowel echo", W, "eligible word pairs", ANY, "Distance-weighted (1/d) share of eligible word pairs whose stressed vowels match. Pairs of the same word are excluded."),
+    m("sound.assonance_same_word", "2 vowel resonance", "R", Some(0.0), Some(1.0), "more repetition of the same word", W, "eligible word pairs", ANY, "Distance-weighted share of eligible word pairs that are the same word (dark, dark, dark)."),
+    m("sound.alliteration", "3 consonant percussion", "R", Some(0.0), Some(1.0), "more alliteration on stressed syllables", W, "eligible word pairs", ANY, "Distance-weighted matching of stressed-syllable onsets: full cluster = 1, first phoneme only = 0.5."),
+    m("sound.alliteration_initial", "3 consonant percussion", "R", Some(0.0), Some(1.0), "more word-initial consonant repetition", W, "eligible word pairs", ANY, "Baseline: distance-weighted matching of word-initial consonant phonemes."),
+    m("sound.consonance", "3 consonant percussion", "R", Some(0.0), Some(1.0), "more repeated word-final consonants", W, "eligible word pairs", ANY, "Distance-weighted matching of word-final consonant phonemes."),
+    m("word.syllables_mean", "5 syllabic weight", "syllables", Some(1.0), None, "longer words", W, "content words", ANY, "Mean syllables per content word."),
+    m("word.mono_frac", "5 syllabic weight", "fraction", Some(0.0), Some(1.0), "more one-syllable words", W, "words with a pronunciation", ANY, "One-syllable words as a share of all words."),
+    m("sentence.length", "6 sentence shape", "words", Some(1.0), None, "longer sentences", "sentence", "words", ANY, "Words per sentence."),
+    m("sentence.contrast", "6 sentence shape", "ratio", Some(0.0), None, "sharper length changes between neighbours", "sentence", "words", ANY, "|len(i) − len(i−1)| / mean length of the trailing contrast_window sentences (including i). Null for the first sentence of a run."),
+    m("pause.density", "10 pause friction", "weighted pauses per 100 words", Some(0.0), None, "more interrupted phrasing", "sentence", "words", ANY, "Weighted commas, semicolons, colons, dashes, brackets and mid-sentence ellipses per 100 words."),
+    m("pause.comma", "10 pause friction", "per 100 words", Some(0.0), None, "more commas", "sentence", "words", ANY, "Commas per 100 words."),
+    m("pause.semicolon", "10 pause friction", "per 100 words", Some(0.0), None, "more semicolons", "sentence", "words", ANY, "Semicolons per 100 words."),
+    m("pause.colon", "10 pause friction", "per 100 words", Some(0.0), None, "more colons", "sentence", "words", ANY, "Colons per 100 words."),
+    m("pause.dash", "10 pause friction", "per 100 words", Some(0.0), None, "more dashes", "sentence", "words", ANY, "Dashes per 100 words."),
+    m("pause.paren", "10 pause friction", "per 100 words", Some(0.0), None, "more brackets", "sentence", "words", ANY, "Opening brackets per 100 words."),
+    m("pause.ellipsis", "10 pause friction", "per 100 words", Some(0.0), None, "more trailing-off", "sentence", "words", ANY, "Mid-sentence ellipses per 100 words."),
+    m("pause.span_mean", "10 pause friction", "words", Some(0.0), None, "longer unbroken runs", "sentence", "words", ANY, "Mean words between pauses: words / (pauses + 1)."),
+    m("echo.near", "11 echo", "fraction", Some(0.0), Some(1.0), "more nearby repetition of word stems", P, "eligible content words", ANY, "Share of content words whose Snowball stem occurred echo_near_min..echo_near_max words earlier in the scene."),
+    m("echo.far", "11 echo", "fraction", Some(0.0), Some(1.0), "more long-range callbacks", P, "eligible content words", ANY, "Share of content words whose stem occurred echo_near_max+1..echo_far_max words earlier in the scene."),
+    m("echo.exact_near", "11 echo", "fraction", Some(0.0), Some(1.0), "more nearby exact word repetition", P, "eligible content words", ANY, "Like echo.near, but matching the exact word form."),
+    m("lex.concreteness", "12 concreteness", "Brysbaert 1–5", Some(1.0), Some(5.0), "more concrete, physical vocabulary", P, "content words found in the lexicon", ANY, "Mean concreteness rating of content words (lemma lookup by stem recovery). Needs the user-supplied lexicon."),
+    m("page.dialogue_frac", "14 page air", "fraction", Some(0.0), Some(1.0), "more of the text is dialogue", P, "words", "all", "Share of words inside quotation marks."),
+    m("page.para_words", "14 page air", "words", Some(1.0), None, "longer paragraphs, less white space", "paragraph", "words", "all", "Words per paragraph."),
+    m("page.dialogue_paras_per_1k", "14 page air", "per 1,000 words", Some(0.0), None, "more paragraphs containing dialogue", "window (page_window_words)", "paragraphs starting in the window", "all", "Paragraphs that contain dialogue, per 1,000 words. A proxy for dialogue pace, not an exact count of speaker turns."),
+];
+
+pub fn meta(id: &str) -> Option<&'static SignalMeta> {
+    CATALOGUE.iter().find(|m| m.id == id)
+}
