@@ -95,6 +95,8 @@ struct Ctx<'a> {
     doc: &'a Doc,
     cfg: &'a Config,
     info: Vec<WordInfo>,
+    /// One POS tag per word, when the model is loaded.
+    tags: Option<Vec<u8>>,
 }
 
 /// Run the whole P0 analysis.
@@ -102,7 +104,8 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
     cfg.validate()?;
     let doc = text::parse(src, cfg.quote_style);
     let info = word_info(&doc, lex, cfg);
-    let ctx = Ctx { doc: &doc, cfg, info };
+    let tags = lex.tagger().map(|t| t.tag_doc(&doc, src));
+    let ctx = Ctx { doc: &doc, cfg, info, tags };
 
     let mut signals: BTreeMap<&'static str, SignalOut> = BTreeMap::new();
     let mut put = |id: &'static str, stream: Stream, series: Series| {
@@ -124,6 +127,12 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
         for (id, series) in grain3(&ctx, lex, stream) {
             put(id, stream, series);
         }
+        for (id, series) in sentence_pairs(&ctx, stream) {
+            put(id, stream, series);
+        }
+        for (id, series) in ornament(&ctx, stream) {
+            put(id, stream, series);
+        }
         if stream == Stream::All {
             for (id, series) in page(&ctx) {
                 put(id, stream, series);
@@ -132,6 +141,14 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
     }
     let mut resources = BTreeMap::new();
     resources.insert("pronunciation", "ok");
+    if ctx.tags.is_some() {
+        resources.insert("pos", "ok");
+    } else {
+        resources.insert("pos", "resource_unavailable");
+        for m in catalogue::CATALOGUE.iter().filter(|m| m.needs == "pos") {
+            signals.insert(m.id, SignalOut { meta: m, unavailable: Some("resource_unavailable"), streams: BTreeMap::new() });
+        }
+    }
     if lex.has_concreteness() {
         resources.insert("concreteness", "ok");
     } else {
@@ -161,7 +178,7 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
             schema: SCHEMA,
             engine: env!("CARGO_PKG_VERSION"),
             assets: lex.hashes.clone(),
-            parser: "none (tier 1 only)",
+            parser: if ctx.tags.is_some() { "pos-perceptron/1 (UD English-EWT)" } else { "none (tier 1 only)" },
             config_hash: crate::lexicon::short_hash(&cfg.analysis_key()),
         },
         config: cfg.clone(),
@@ -656,6 +673,146 @@ fn grain3(ctx: &Ctx, lex: &Lexicon, stream: Stream) -> Vec<(&'static str, Series
         out.push(("page.dialogue_frac", finish(dlg, k)));
     }
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sentence pairs: parallelism (family 9) and rhetorical echo (11b)
+// ---------------------------------------------------------------------------------------------
+
+/// syntax.pos_parallel compares at most this many opening words of each sentence.
+const PARALLEL_SPAN: usize = 12;
+
+/// Edit distance between two sequences.
+fn levenshtein<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for i in 1..=a.len() {
+        cur[0] = i;
+        for j in 1..=b.len() {
+            let sub = prev[j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            cur[j] = sub.min(prev[j] + 1).min(cur[j - 1] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// Shared leading words of two word-index ranges (lowercase), counted only when the share is
+/// two or more words, or one content word: a shared "The" or "He" is not rhetoric.
+fn shared_run(ctx: &Ctx, a: &[usize], b: &[usize]) -> usize {
+    let k = a.iter().zip(b).take_while(|(&x, &y)| ctx.doc.words[x].lower == ctx.doc.words[y].lower).count();
+    if k >= 2 || (k == 1 && ctx.info[a[0]].content) {
+        k
+    } else {
+        0
+    }
+}
+
+fn sentence_pairs(ctx: &Ctx, stream: Stream) -> Vec<(&'static str, Series)> {
+    let doc = ctx.doc;
+    let cfg = ctx.cfg;
+    let mut par = Vec::new();
+    let mut ana = Vec::new();
+    let mut epi = Vec::new();
+    let mut prev: Option<usize> = None;
+    for (si, s) in doc.sentences.iter().enumerate() {
+        if !s.in_stream(stream) || s.is_empty() {
+            continue;
+        }
+        let linked = prev.filter(|&p| {
+            doc.sentences[p].scene == s.scene && (stream == Stream::All || cfg.stream_bridge || p + 1 == si)
+        });
+        prev = Some(si);
+        let sample = |value: Option<f64>, n: usize| Sample {
+            span: [s.span.0, s.span.1],
+            sentences: [si, si],
+            paragraphs: [s.para, s.para],
+            scene: s.scene,
+            value: value.map(round),
+            n,
+            coverage: None,
+        };
+        let cur: Vec<usize> = (s.words.0..s.words.1).collect();
+        let Some(p) = linked else {
+            par.push(sample(None, cur.len()));
+            ana.push(sample(None, 0));
+            epi.push(sample(None, 0));
+            continue;
+        };
+        let ps = &doc.sentences[p];
+        let before: Vec<usize> = (ps.words.0..ps.words.1).collect();
+        if let Some(tags) = &ctx.tags {
+            let ca: Vec<u8> = before.iter().map(|&i| crate::pos::coarse(tags[i])).collect();
+            let cb: Vec<u8> = cur.iter().map(|&i| crate::pos::coarse(tags[i])).collect();
+            // Equal-length openings are compared, so the measure is about shape, not length
+            // (which sentence.contrast already tracks).
+            let m = ca.len().min(cb.len()).min(PARALLEL_SPAN);
+            let v = (m >= 3).then(|| 1.0 - levenshtein(&ca[..m], &cb[..m]) as f64 / m as f64);
+            par.push(sample(v, cur.len()));
+        }
+        let open = shared_run(ctx, &before, &cur);
+        let rb: Vec<usize> = before.iter().rev().copied().collect();
+        let rc: Vec<usize> = cur.iter().rev().copied().collect();
+        let close = shared_run(ctx, &rb, &rc);
+        ana.push(sample(Some((open as f64 / 3.0).min(1.0)), open));
+        epi.push(sample(Some((close as f64 / 3.0).min(1.0)), close));
+    }
+    let k = cfg.smooth;
+    let mut out = vec![("echo.anaphora", finish(ana, k)), ("echo.epistrophe", finish(epi, k))];
+    if ctx.tags.is_some() {
+        out.push(("syntax.pos_parallel", finish(par, k)));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ornament (family 13): adjectives and adverbs per 100 content words, over passage windows
+// ---------------------------------------------------------------------------------------------
+
+/// -ly adverbs that are not manner adverbs: sentence, degree, focus and time adverbs.
+const NOT_MANNER: &[&str] = &[
+    "only", "really", "finally", "actually", "probably", "certainly", "nearly", "early", "likely", "simply", "usually",
+    "suddenly", "immediately", "exactly", "completely", "entirely", "fully", "merely", "mostly", "possibly", "clearly",
+    "obviously", "apparently", "especially", "particularly", "barely", "hardly", "scarcely", "surely", "truly",
+    "absolutely", "totally", "utterly", "highly", "fairly", "rarely", "recently", "lately", "eventually", "currently",
+    "previously", "originally", "initially", "generally", "basically", "literally", "definitely", "presumably",
+    "supposedly", "evidently", "seemingly", "honestly", "frankly", "naturally", "unfortunately", "fortunately",
+    "hopefully", "luckily", "largely", "partly", "slightly", "deeply", "terribly", "awfully", "incredibly", "extremely",
+    "relatively", "approximately", "roughly", "almost", "directly", "instantly", "shortly", "briefly", "daily",
+    "weekly", "yearly", "family", "ugly", "holy", "jolly", "lonely", "lovely", "friendly", "silly", "belly",
+];
+
+fn ornament(ctx: &Ctx, stream: Stream) -> Vec<(&'static str, Series)> {
+    let Some(tags) = &ctx.tags else { return Vec::new() };
+    let doc = ctx.doc;
+    let cfg = ctx.cfg;
+    let mut adj = Vec::new();
+    let mut adv = Vec::new();
+    let mut manner = Vec::new();
+    for run in word_runs(doc, stream, false, cfg.stream_bridge) {
+        for ws in windows(&run, cfg.passage_words, cfg.passage_words) {
+            // Family 13 counts content words by word class (noun, verb, adjective, adverb), so
+            // the numerators are always a subset of the denominator.
+            let content: Vec<usize> = ws
+                .iter()
+                .copied()
+                .filter(|&i| !doc.words[i].is_number && matches!(tags[i], crate::pos::NOUN | crate::pos::PROPN | crate::pos::VERB | crate::pos::ADJ | crate::pos::ADV))
+                .collect();
+            let n = content.len();
+            let per100 = |pred: &dyn Fn(usize) -> bool| {
+                (n >= 10).then(|| content.iter().filter(|&&i| pred(i)).count() as f64 * 100.0 / n as f64)
+            };
+            adj.push(window_sample(doc, ws, per100(&|i| tags[i] == crate::pos::ADJ), n));
+            adv.push(window_sample(doc, ws, per100(&|i| tags[i] == crate::pos::ADV), n));
+            let is_manner = |i: usize| {
+                let w = &doc.words[i].lower;
+                tags[i] == crate::pos::ADV && w.len() > 4 && w.ends_with("ly") && !NOT_MANNER.contains(&w.as_str())
+            };
+            manner.push(window_sample(doc, ws, per100(&is_manner), n));
+        }
+    }
+    let k = cfg.smooth;
+    vec![("orn.adj_density", finish(adj, k)), ("orn.adv_density", finish(adv, k)), ("orn.manner_adv_density", finish(manner, k))]
 }
 
 // ---------------------------------------------------------------------------------------------

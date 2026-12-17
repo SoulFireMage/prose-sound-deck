@@ -28,8 +28,8 @@ pub fn quantile(sorted: &[f64], q: f64) -> Option<f64> {
 }
 
 pub fn summarise(values: &[Option<f64>]) -> Summary {
-    let mut v: Vec<f64> = values.iter().flatten().copied().collect();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut v: Vec<f64> = values.iter().flatten().copied().filter(|x| x.is_finite()).collect();
+    v.sort_by(|a, b| a.total_cmp(b));
     let n = v.len();
     let mean = if n > 0 { Some(v.iter().sum::<f64>() / n as f64) } else { None };
     let sd = if n > 1 {

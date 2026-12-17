@@ -11,7 +11,7 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 | **P0** | Preprocessor, pronunciation chain, Tier 1 signals, `deck analyze` | **Built** |
 | **P1** | Profiles, `compare`, `suggest`, deterministic transforms, one-shot mix mode, `--stdio` | **Built** |
 | **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
-| P2 | Native POS tagger, more signals, `correlate` | Planned |
+| **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built** (fiction benchmark pending) |
 | P3 | Review mode (in the desktop app), profile and curve targets | Planned |
 | Later | Local web viewer (`deck serve`) | Deferred |
 
@@ -23,9 +23,21 @@ Requires a recent stable Rust (built and tested with 1.100).
 
 ```powershell
 ./scripts/fetch-assets.ps1      # downloads CMUdict and the Brysbaert concreteness list into ./assets (git-ignored)
+./scripts/fetch-assets.ps1 -Treebank   # optional: also fetches UD English-EWT and trains the POS model
 cargo build --release
 cargo test
 ```
+
+### The POS model
+
+The part-of-speech tagger is a greedy averaged perceptron (17 Universal Dependencies tags) written in Rust; there is no Python at run time. Its weights are trained on **UD English-EWT**, which is CC BY-SA 4.0, so the trained model (`assets/pos-ewt.bin`, about 4 MB) is built on your machine and never committed. `-Treebank` downloads the treebank (about 19 MB) and runs the trainer; by hand it is:
+
+```powershell
+cargo run --release -p deck-train -- assets      # reads assets/ud-ewt/*.conllu, writes assets/pos-ewt.bin (about 3 s)
+deck tags chapter.md                             # every word with its tag, to check
+```
+
+The trainer tags the engine's own words (*don't* and *well-known* are one word each), so training and use see the same units. Accuracy on EWT's held-out test set is about **93%** (adjectives 89%, adverbs 91%). A hand check on a fiction chapter came out about the same. Its usual mistakes are a verb straight after a noun read as a noun (*the old bell rang*) and *-ing* forms. Without the model, the POS signals report `resource_unavailable` and the two POS transforms refuse to run; everything else works.
 
 The assets are not redistributed by this repository. CMUdict has a BSD-style licence. The Brysbaert et al. (2014) concreteness ratings are research data; check their terms before bundling them anywhere. Without the concreteness file, `lex.concreteness` reports `resource_unavailable` and everything else still works.
 
@@ -50,7 +62,7 @@ Project files:
 
 The `document` block of the output lists the most frequent **guessed** pronunciations (candidates for `pronounce.toml`) and the **names** that were detected and masked.
 
-## Signals (P0)
+## Signals
 
 | Family | Signals | Sampled per |
 |---|---|---|
@@ -63,6 +75,9 @@ The `document` block of the output lists the most frequent **guessed** pronuncia
 | Echo | `echo.near` `echo.far` `echo.exact_near` | passage (150 words) |
 | Concreteness | `lex.concreteness` | passage |
 | Page air | `page.dialogue_frac` `page.para_words` `page.dialogue_paras_per_1k` | passage / paragraph |
+| Parallelism (P2, POS) | `syntax.pos_parallel`: how alike a sentence's opening word-class pattern is to the previous one's | sentence |
+| Rhetorical echo (P2, experimental) | `echo.anaphora` `echo.epistrophe`: shared opening or closing words with the previous sentence | sentence |
+| Ornament (P2, POS) | `orn.adj_density` `orn.adv_density` `orn.manner_adv_density` (experimental): per 100 content words | passage |
 
 `deck signals` gives the exact definition of each. Signals are computed for three **streams**: `all`, `narration` and `dialogue`. Filtered streams never bridge excluded text unless `stream_bridge = true`.
 
@@ -90,7 +105,10 @@ Safe rules run by default; opinionated ones only when named. Dialogue, numbers, 
 deck profile build --name mine ch01.md ch02.md ch03.md   # stored in ~/.prosedeck/profiles
 deck compare ch04.md --profile mine               # robust z per signal, and the passages that sit outside the usual range
 deck suggest ch04.md --profile mine
+deck correlate --profile mine                     # which signals move together (advisory)
 ```
+
+`deck correlate` reads a table stored when the profile is built: Spearman r between every pair of signals over aligned sentences (a window signal's value on a sentence is the mean of the windows covering it), per stream, with a 95% interval from resampling whole chapters (three or more chapters). Pairs at |r| ≥ 0.75 are marked as largely overlapping. Nothing is dropped: it tells you which sliders pull the same way. Profiles built before P2 have no table; rebuild them.
 
 ### One-shot mix: text in, best-guess text out
 
@@ -122,7 +140,7 @@ Ops: `ping`, `analyze`, `transform`, `mix` (with `"dry_run": true` for an estima
 ### Where P1 differs from the spec
 
 - `typo.quote_style` and `lex.contractions` are left out of `deck suggest`: they are a direction the author chooses, not a fix.
-- Two transforms (`punct.semicolon_to_stop`, `lex.intensifiers`) need the POS tagger and arrive in P2; naming them is an error, not a silent no-op.
+- Two transforms (`punct.semicolon_to_stop`, `lex.intensifiers`) and `phrase_map` entries with a `pos` constraint need the POS model; without it, naming them is an error, not a silent no-op.
 - Review mode, the LLM judge, and profile or curve targets arrive in P3. A preset that asks for them is rejected.
 - Profiles do not yet store per-signal coverage (spec §7).
 
@@ -165,6 +183,7 @@ Settings (provider, model, prices, ticked rules) are kept in `~/.prosedeck/gui.j
 crates/deck-core   analysis, transforms, profiles, mix planning and the score gate (no I/O)
 crates/deck-mix    model providers, reply cache and the one-shot run
 crates/deck-cli    the `deck` binary
+crates/deck-train  offline POS training (`deck-train-pos`), not part of the `deck` binary
 gui/ProseDeck      the Windows desktop app (WPF, talks to `deck --stdio`)
 examples/          an example mix preset
 scripts/           asset download

@@ -64,6 +64,8 @@ pub struct Lexicon {
     overrides: HashMap<String, Vec<Phone>>,
     pub legal_onsets: HashSet<Vec<u8>>,
     concreteness: Option<HashMap<String, f32>>,
+    /// The part-of-speech tagger, when its model file is present.
+    tagger: Option<crate::pos::Tagger>,
     stop: HashSet<&'static str>,
     /// Names from the project files (lowercase).
     pub project_names: HashSet<String>,
@@ -74,6 +76,8 @@ pub struct Lexicon {
 pub struct AssetHashes {
     pub cmudict: String,
     pub concreteness: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pos: Option<String>,
     pub pronounce: Option<String>,
     pub names: Option<String>,
     pub stoplist: String,
@@ -114,6 +118,7 @@ impl Lexicon {
             overrides: HashMap::new(),
             legal_onsets,
             concreteness: None,
+            tagger: None,
             stop: STOPWORDS.iter().copied().collect(),
             project_names: HashSet::new(),
             hashes: AssetHashes { cmudict: short_hash(text), stoplist: STOPLIST_VERSION.into(), ..Default::default() },
@@ -199,6 +204,24 @@ impl Lexicon {
         self.concreteness = Some(map);
         self.hashes.concreteness = Some(short_hash(text));
         Ok(())
+    }
+
+    /// Load the POS model (`pos-ewt.bin`, built by deck-train).
+    pub fn load_tagger(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let t = crate::pos::Tagger::from_bytes(bytes)?;
+        let h = Sha256::digest(bytes);
+        self.hashes.pos = Some(h.iter().take(8).map(|b| format!("{b:02x}")).collect());
+        self.tagger = Some(t);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_tagger(&mut self, t: crate::pos::Tagger) {
+        self.tagger = Some(t);
+    }
+
+    pub fn tagger(&self) -> Option<&crate::pos::Tagger> {
+        self.tagger.as_ref()
     }
 
     pub fn has_concreteness(&self) -> bool {

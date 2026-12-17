@@ -10,6 +10,7 @@ pub mod g2p;
 pub mod lexicon;
 pub mod mix;
 pub mod phon;
+pub mod pos;
 pub mod preset;
 pub mod profile;
 pub mod stats;

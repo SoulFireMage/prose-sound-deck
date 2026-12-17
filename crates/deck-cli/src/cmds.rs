@@ -127,7 +127,7 @@ pub fn transform_cmd(a: TransformArgs, lexargs: &LexArgs) -> Result<()> {
                 Safety::Opinionated => "opinionated",
                 Safety::User => "user table",
             };
-            let phase = if r.phase > transform::IMPLEMENTED_PHASE { format!(" (phase P{})", r.phase) } else { String::new() };
+            let phase = if transform::needs_pos(r) { " (needs the POS model)".to_string() } else { String::new() };
             println!("{:<24} {:<12} {}{phase}", r.id, safety, r.description);
         }
         return Ok(());
@@ -241,6 +241,52 @@ pub fn profile_cmd(c: ProfileCmd, lexargs: &LexArgs) -> Result<()> {
     }
 }
 
+#[derive(Args)]
+pub struct CorrelateArgs {
+    /// Profile name (from deck profile list) or path to a profile .json.
+    #[arg(long)]
+    profile: String,
+    /// Stream: all, narration or dialogue.
+    #[arg(long, default_value = "all")]
+    stream: String,
+    /// Show pairs with |r| at least this.
+    #[arg(long, default_value_t = 0.5)]
+    min: f64,
+    #[arg(long, value_enum, default_value = "table")]
+    format: OutFormat,
+}
+
+/// The advisory correlation report stored in a profile (spec §7). Nothing is pruned.
+pub fn correlate_cmd(a: CorrelateArgs) -> Result<()> {
+    let p = load_profile(&a.profile)?;
+    if p.correlations.is_empty() {
+        bail!("profile '{}' has no correlation table; rebuild it with deck profile build", p.name);
+    }
+    let Some(list) = p.correlations.get(&a.stream) else {
+        bail!("no stream '{}' in profile '{}' (it has: {})", a.stream, p.name, p.correlations.keys().cloned().collect::<Vec<_>>().join(", "));
+    };
+    let shown: Vec<_> = list.iter().filter(|c| c.r.abs() >= a.min).collect();
+    if a.format == OutFormat::Json {
+        println!("{}", pretty(&shown)?);
+        return Ok(());
+    }
+    println!("profile '{}', {} chapters, stream {}: Spearman r over aligned sentences, |r| ≥ {}", p.name, p.chapters.len(), a.stream, a.min);
+    if p.chapters.len() < 3 {
+        println!("(intervals need at least 3 chapters)");
+    }
+    println!("{:<26} {:<26} {:>7}  {:<17} {:>6}", "signal", "signal", "r", "95% interval", "n");
+    for c in &shown {
+        let ci = match (c.lo, c.hi) {
+            (Some(lo), Some(hi)) => format!("[{lo:+.2}, {hi:+.2}]"),
+            _ => "-".into(),
+        };
+        let flag = if c.r.abs() >= 0.75 { "  largely overlapping" } else { "" };
+        println!("{:<26} {:<26} {:>+7.2}  {:<17} {:>6}{flag}", c.a, c.b, c.r, ci, c.n);
+    }
+    eprintln!("deck: {} of {} pairs shown. Advisory only: overlapping signals are kept; choose which to steer.", shown.len(), list.len());
+    Ok(())
+}
+
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 pub enum OutFormat {
     Json,
@@ -334,7 +380,11 @@ pub fn suggest_cmd(a: SuggestArgs, lexargs: &LexArgs) -> Result<()> {
     // Each opinionated rule on its own, so one rule's edits do not hide another's. Quote-style
     // conversion and contractions are a direction the author chooses, not a suggestion, so they are left out.
     let mut edits = Vec::new();
-    for r in transform::RULES.iter().filter(|r| r.safety == Safety::Opinionated && r.phase <= transform::IMPLEMENTED_PHASE && !["typo.quote_style", "lex.contractions"].contains(&r.id)) {
+    if lex.tagger().is_none() {
+        let skipped: Vec<&str> = transform::RULES.iter().filter(|r| r.safety == Safety::Opinionated && transform::needs_pos(r)).map(|r| r.id).collect();
+        eprintln!("deck: the POS model is not installed, so {} were not checked (see the README)", skipped.join(" and "));
+    }
+    for r in transform::RULES.iter().filter(|r| r.safety == Safety::Opinionated && r.phase <= transform::IMPLEMENTED_PHASE && (!transform::needs_pos(r) || lex.tagger().is_some()) && !["typo.quote_style", "lex.contractions"].contains(&r.id)) {
         let tc = TransformConfig { only: Some(vec![r.id.to_string()]), ..TransformConfig::default() };
         let out = transform::run(&src, &lex, &tc, cfg.quote_style).map_err(anyhow::Error::msg)?;
         // Repair edits are positioned in the already-edited text; they are follow-ons, not
@@ -735,7 +785,7 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
         "rules" => Ok(Value::Array(
             transform::RULES
                 .iter()
-                .map(|r| json!({"id": r.id, "safety": r.safety, "phase": r.phase, "lexical": r.lexical, "description": r.description, "available": r.phase <= transform::IMPLEMENTED_PHASE}))
+                .map(|r| json!({"id": r.id, "safety": r.safety, "phase": r.phase, "lexical": r.lexical, "description": r.description, "available": r.phase <= transform::IMPLEMENTED_PHASE && (!transform::needs_pos(r) || lex.tagger().is_some())}))
                 .collect(),
         )),
         "profiles" => {

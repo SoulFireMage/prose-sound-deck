@@ -253,3 +253,60 @@ fn deterministic_output() {
     let b = serde_json::to_string(&analyze(src, &lex(), &Config::default()).unwrap()).unwrap();
     assert_eq!(a, b);
 }
+
+// --- POS and rhetorical-echo signals -----------------------------------------------------------
+
+fn tagged(entries: &[(&str, &str)]) -> Lexicon {
+    let mut l = lex();
+    l.set_tagger(crate::pos::Tagger::from_dict(entries));
+    l
+}
+
+#[test]
+fn pos_signals_are_unavailable_without_the_model() {
+    let r = analyze("The cat sat. The dog ran.", &lex(), &cfg()).unwrap();
+    assert_eq!(r.resources["pos"], "resource_unavailable");
+    for id in ["syntax.pos_parallel", "orn.adj_density", "orn.adv_density", "orn.manner_adv_density"] {
+        assert_eq!(r.signals[id].unavailable, Some("resource_unavailable"), "{id}");
+    }
+    // The rhetorical echo needs no model.
+    assert!(r.signals["echo.anaphora"].unavailable.is_none());
+}
+
+#[test]
+fn anaphora_and_epistrophe() {
+    // "the" alone is not rhetoric; two shared words, or one content word, are.
+    let r = analyze("We shall fight on the beaches. We shall fight in the hills. The end came. The war ended.", &lex(), &cfg()).unwrap();
+    let a = values(&r, "echo.anaphora", "all");
+    assert_eq!(a, vec![None, Some(1.0), Some(0.0), Some(0.0)], "three shared opening words → 1; a shared 'The' → 0");
+    let r = analyze("He walked to the sea. She ran to the sea. It rained.", &lex(), &cfg()).unwrap();
+    let e = values(&r, "echo.epistrophe", "all");
+    approx(e[1], 1.0);
+    approx(e[2], 0.0);
+}
+
+#[test]
+fn pos_parallel_compares_openings() {
+    // NOUN VERB ADP DET NOUN, twice: identical shape. Then a different shape.
+    let l = tagged(&[("cats", "NOUN"), ("dogs", "NOUN"), ("sat", "VERB"), ("ran", "VERB"), ("on", "ADP"), ("in", "ADP"), ("the", "DET"), ("mat", "NOUN"), ("park", "NOUN"), ("quickly", "ADV"), ("very", "ADV"), ("old", "ADJ")]);
+    let r = analyze("Cats sat on the mat. Dogs ran in the park. Very quickly old dogs ran.", &l, &cfg()).unwrap();
+    assert_eq!(r.resources["pos"], "ok");
+    let v = values(&r, "syntax.pos_parallel", "all");
+    assert_eq!(v[0], None);
+    approx(v[1], 1.0);
+    // M M M N V vs N V F F N: every position differs (edit distance 5 of 5) → 0.
+    approx(v[2], 0.0);
+}
+
+#[test]
+fn ornament_densities() {
+    // 10 content words (nouns, verbs, adjectives, adverbs), 2 adjectives, 2 adverbs, 1 manner adverb.
+    let l = tagged(&[("old", "ADJ"), ("red", "ADJ"), ("softly", "ADV"), ("finally", "ADV"), ("man", "NOUN"), ("door", "NOUN"), ("house", "NOUN"), ("closed", "VERB"), ("walked", "VERB"), ("home", "NOUN"), ("the", "DET")]);
+    let c = Config { passage_words: 12, ..cfg() };
+    let r = analyze("The old man softly closed the red door finally walked home house.", &l, &c).unwrap();
+    let n = r.signals["orn.adj_density"].streams["all"].samples[0].n;
+    assert_eq!(n, 10);
+    approx(one(&r, "orn.adj_density"), 20.0);
+    approx(one(&r, "orn.adv_density"), 20.0);
+    approx(one(&r, "orn.manner_adv_density"), 10.0);
+}

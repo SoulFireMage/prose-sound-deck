@@ -46,15 +46,134 @@ fn defaults_are_the_safe_rules() {
 fn config_errors_name_the_problem() {
     let bad = TransformConfig { enable: vec!["typo.nope".into()], ..Default::default() };
     assert!(bad.enabled().unwrap_err().contains("typo.nope"));
-    let p2 = TransformConfig { enable: vec!["lex.intensifiers".into()], ..Default::default() };
-    assert!(p2.enabled().unwrap_err().contains("POS"));
     let qs = TransformConfig { enable: vec!["typo.quote_style".into()], ..Default::default() };
     assert!(qs.enabled().unwrap_err().contains("quote_style"));
     let pos = TransformConfig {
+        phrase_map: vec![PhraseEntry { find: "fall".into(), replace: "autumn".into(), pos: Some("NOUNISH".into()), ..Default::default() }],
+        ..Default::default()
+    };
+    assert!(pos.enabled().unwrap_err().contains("NOUNISH"));
+}
+
+// --- rules that need the POS tagger -----------------------------------------------------------
+
+/// A lexicon with a lookup tagger: these words get these tags, the rest are NOUN.
+fn pos_lex() -> Lexicon {
+    let mut l = lex();
+    let tags: &[(&str, &str)] = &[
+        ("very", "ADV"), ("really", "ADV"), ("rather", "ADV"), ("somewhat", "ADV"), ("quite", "ADV"),
+        ("old", "ADJ"), ("tired", "ADJ"), ("slowly", "ADV"), ("good", "ADJ"), ("best", "ADJ"), ("much", "ADV"), ("well", "ADV"),
+        ("a", "DET"), ("an", "DET"), ("the", "DET"), ("his", "PRON"), ("not", "PART"), ("was", "AUX"), ("is", "AUX"),
+        ("he", "PRON"), ("she", "PRON"), ("it", "PRON"), ("they", "PRON"), ("i", "PRON"), ("you", "PRON"),
+        ("ran", "VERB"), ("left", "VERB"), ("stayed", "VERB"), ("liked", "VERB"), ("thank", "VERB"), ("walked", "VERB"), ("go", "VERB"),
+        ("and", "CCONJ"), ("which", "PRON"), ("because", "SCONJ"), ("running", "VERB"), ("to", "PART"), ("home", "ADV"),
+        ("never", "ADV"), ("see", "VERB"), ("would", "AUX"), ("two", "NUM"), ("nothing", "PRON"), ("came", "VERB"),
+        ("did", "AUX"), ("run", "VERB"), ("stay", "VERB"), ("waited", "VERB"), ("written", "VERB"), ("3", "NUM"), ("men", "NOUN"),
+        ("where", "ADV"), ("lived", "VERB"), ("house", "NOUN"),
+        ("walk", "VERB"), ("than", "ADP"), ("or", "CCONJ"), ("all", "DET"), ("day", "NOUN"),
+        ("eggs", "NOUN"), ("milk", "NOUN"), ("bread", "NOUN"), ("fall", "NOUN"), ("leaves", "NOUN"), ("in", "ADP"),
+    ];
+    l.set_tagger(crate::pos::Tagger::from_dict(tags));
+    l
+}
+
+fn pos_only(ids: &[&str], src: &str) -> String {
+    let l = pos_lex();
+    let cfg = cfg_only(ids);
+    let out = run(src, &l, &cfg, QuoteStyle::Auto).unwrap();
+    let again = run(&out.text, &l, &cfg, QuoteStyle::Auto).unwrap();
+    assert_eq!(again.text, out.text, "not idempotent");
+    out.text
+}
+
+#[test]
+fn pos_rules_need_the_model() {
+    let cfg = cfg_only(&["lex.intensifiers"]);
+    let err = run("A very old man.", &lex(), &cfg, QuoteStyle::Auto).unwrap_err();
+    assert!(err.contains("POS model"), "{err}");
+    let pm = TransformConfig {
         phrase_map: vec![PhraseEntry { find: "fall".into(), replace: "autumn".into(), pos: Some("NOUN".into()), ..Default::default() }],
         ..Default::default()
     };
-    assert!(pos.enabled().unwrap_err().contains("POS"));
+    assert!(run("The fall.", &lex(), &pm, QuoteStyle::Auto).unwrap_err().contains("POS model"));
+}
+
+#[test]
+fn intensifiers() {
+    let r = |s| pos_only(&["lex.intensifiers"], s);
+    assert_eq!(r("He was very tired."), "He was tired.");
+    assert_eq!(r("It was a very old house."), "It was an old house.");
+    assert_eq!(r("Really slowly, she walked home."), "Slowly, she walked home.");
+    assert_eq!(r("He was not very tired."), "He was not very tired.");
+    assert_eq!(r("The very best man."), "The very best man.");
+    assert_eq!(r("I liked it very much."), "I liked it very much.");
+    assert_eq!(r("Very well."), "Very well.");
+    assert_eq!(r("It was quite good."), "It was quite good.");
+    assert_eq!(r("He really liked eggs."), "He really liked eggs.");
+    assert_eq!(r("He was very very tired."), "He was very very tired.");
+    assert_eq!(r("I would rather go home."), "I would rather go home.");
+    assert_eq!(r("I would rather never see it."), "I would rather never see it.");
+    assert_eq!(r("I'd rather never see it."), "I'd rather never see it.");
+    assert_eq!(r("He was very, very tired."), "He was very, very tired.");
+    assert_eq!(r("It was really very old."), "It was really very old.");
+    assert_eq!(r("Really rather slowly, she walked home."), "Really rather slowly, she walked home.");
+    assert_eq!(r("He was tired, or rather old."), "He was tired, or rather old.");
+    assert_eq!(r("She would rather slowly walk than run."), "She would rather slowly walk than run.");
+    assert_eq!(r("He was rather slowly walked than run."), "He was rather slowly walked than run.");
+    assert_eq!(r("She was really home."), "She was really home.");
+    assert_eq!(r("I would much rather slowly walk."), "I would much rather slowly walk.");
+    assert_eq!(r("He found \"a\" very old."), "He found \"a\" old.");
+    assert_eq!(r("Nothing very good came."), "Nothing very good came.");
+    assert_eq!(r("He was (very tired) all day."), "He was (tired) all day.");
+    assert_eq!(r("It was a *very old* house."), "It was an *old* house.");
+    assert_eq!(r("He found \"A\" very old."), "He found \"A\" old.");
+    assert_eq!(r("He was not *very tired*."), "He was not *very tired*.");
+    assert_eq!(r("She would *rather slowly walk*."), "She would *rather slowly walk*.");
+    assert_eq!(r("\"It was very good,\" she said."), "\"It was very good,\" she said.");
+}
+
+#[test]
+fn semicolon_to_stop() {
+    let r = |s| pos_only(&["punct.semicolon_to_stop"], s);
+    assert_eq!(r("He ran; she stayed."), "He ran. She stayed.");
+    assert_eq!(r("He left; which was good."), "He left; which was good.");
+    assert_eq!(r("He left; because she stayed."), "He left; because she stayed.");
+    assert_eq!(r("He liked eggs; milk; bread."), "He liked eggs; milk; bread.");
+    assert_eq!(r("He ran; running home."), "He ran; running home.");
+    assert_eq!(r("He ran (she stayed; he left) home."), "He ran (she stayed; he left) home.");
+    assert_eq!(r("He ran &amp; she stayed."), "He ran &amp; she stayed.");
+    assert_eq!(r("Did he run; did she stay?"), "Did he run; did she stay?");
+    assert_eq!(r("He liked the eggs, which he ran; and the milk, which she stayed."), "He liked the eggs, which he ran; and the milk, which she stayed.");
+    assert_eq!(r("He waited; a letter written in haste."), "He waited; a letter written in haste.");
+    assert_eq!(r("He ran; 3 men stayed."), "He ran. 3 men stayed.");
+    assert_eq!(r("He liked the man who left; the man who'd stayed."), "He liked the man who left; the man who'd stayed.");
+    assert_eq!(r("He waited; the house where she lived."), "He waited; the house where she lived.");
+    assert_eq!(r("He ran &#38; she stayed; I left."), "He ran &#38; she stayed. I left.");
+    assert_eq!(r("I liked two eggs: the eggs which he ran; the eggs which she stayed."), "I liked two eggs: the eggs which he ran; the eggs which she stayed.");
+    // The left side has its own main verb before the relative clause, so it stands alone.
+    assert_eq!(r("He liked the man which left; she stayed."), "He liked the man which left. She stayed.");
+    assert_eq!(r("She stayed; the man which left."), "She stayed; the man which left.");
+    assert_eq!(r("\"He ran; she stayed,\" I said."), "\"He ran; she stayed,\" I said.");
+}
+
+#[test]
+fn phrase_map_with_pos() {
+    let l = pos_lex();
+    let cfg = TransformConfig {
+        phrase_map: vec![PhraseEntry { find: "fall".into(), replace: "autumn".into(), pos: Some("NOUN".into()), ..Default::default() }],
+        ..Default::default()
+    };
+    let mut src = String::from("In the fall the leaves fall.");
+    // "fall" is NOUN in the lookup tagger everywhere; tag the second as a verb via a tagger that knows the context.
+    let out = run(&src, &l, &cfg, QuoteStyle::Auto).unwrap();
+    assert_eq!(out.text, "In the autumn the leaves autumn.");
+    src = "In the fall.".into();
+    let verb = {
+        let mut l = lex();
+        l.set_tagger(crate::pos::Tagger::from_dict(&[("fall", "VERB")]));
+        l
+    };
+    assert_eq!(run(&src, &verb, &cfg, QuoteStyle::Auto).unwrap().text, "In the fall.");
 }
 
 // --- typo.whitespace --------------------------------------------------------------------------
@@ -372,4 +491,18 @@ fn double_quotes_nested_in_straight_singles() {
     let safe = |s: &str| run_with(s, &TransformConfig::default());
     assert_eq!(safe("'He said, \"Run.\"'"), "‘He said, “Run.”’");
     assert_eq!(safe("'\"Run,\" he said.'"), "‘“Run,” he said.’");
+}
+
+#[test]
+fn phrase_map_may_not_target_articles() {
+    let cfg = TransformConfig { phrase_map: vec![PhraseEntry { find: "a".into(), replace: "one".into(), force: true, ..Default::default() }], ..Default::default() };
+    assert!(cfg.enabled().unwrap_err().contains("repair"));
+}
+
+#[test]
+fn dialogue_questions_keep_their_mark() {
+    let l = pos_lex();
+    let cfg = TransformConfig { dialogue: vec!["punct.semicolon_to_stop".into()], ..cfg_only(&["punct.semicolon_to_stop"]) };
+    let src = "\"Did he run; did she stay?\" she said.";
+    assert_eq!(run(src, &l, &cfg, QuoteStyle::Auto).unwrap().text, src);
 }

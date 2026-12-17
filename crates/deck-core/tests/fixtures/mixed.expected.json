@@ -57,9 +57,1306 @@
   },
   "resources": {
     "concreteness": "resource_unavailable",
+    "pos": "resource_unavailable",
     "pronunciation": "ok"
   },
   "signals": {
+    "echo.anaphora": {
+      "meta": {
+        "description": "Shared opening words with the previous sentence (two or more, or one content word), as a share of three, capped at 1. Null for the first sentence of a run.",
+        "direction": "sentences opening the same way as the one before",
+        "family": "11b rhetorical echo",
+        "grain": "sentence",
+        "id": "echo.anaphora",
+        "n": "shared opening words",
+        "needs": "none",
+        "range": [
+          0.0,
+          1.0
+        ],
+        "status": "experimental",
+        "streams": "all, narration, dialogue",
+        "tier": 1,
+        "unit": "share"
+      },
+      "streams": {
+        "all": {
+          "samples": [
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                0
+              ],
+              "span": [
+                15,
+                62
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                1,
+                1
+              ],
+              "span": [
+                63,
+                115
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                2,
+                2
+              ],
+              "span": [
+                117,
+                155
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                3
+              ],
+              "span": [
+                156,
+                176
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                4
+              ],
+              "span": [
+                178,
+                186
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                5,
+                5
+              ],
+              "span": [
+                187,
+                222
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                6
+              ],
+              "span": [
+                223,
+                321
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                7,
+                7
+              ],
+              "span": [
+                323,
+                344
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                8,
+                8
+              ],
+              "span": [
+                345,
+                372
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                9,
+                9
+              ],
+              "span": [
+                374,
+                380
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                10,
+                10
+              ],
+              "span": [
+                381,
+                392
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                11,
+                11
+              ],
+              "span": [
+                393,
+                408
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                12
+              ],
+              "span": [
+                415,
+                442
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                13,
+                13
+              ],
+              "span": [
+                443,
+                557
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                14,
+                14
+              ],
+              "span": [
+                559,
+                577
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                15,
+                15
+              ],
+              "span": [
+                578,
+                592
+              ],
+              "value": 0.0
+            }
+          ],
+          "smoothed": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "summary": {
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "min": 0.0,
+            "nulls": 2,
+            "p10": 0.0,
+            "p90": 0.0,
+            "samples": 16,
+            "sd": 0.0
+          }
+        },
+        "dialogue": {
+          "samples": [
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                3
+              ],
+              "span": [
+                156,
+                176
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                8,
+                8
+              ],
+              "span": [
+                345,
+                372
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                9,
+                9
+              ],
+              "span": [
+                374,
+                380
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                11,
+                11
+              ],
+              "span": [
+                393,
+                408
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                15,
+                15
+              ],
+              "span": [
+                578,
+                592
+              ],
+              "value": null
+            }
+          ],
+          "smoothed": [
+            null,
+            0.0,
+            0.0,
+            0.0,
+            null
+          ],
+          "summary": {
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "min": 0.0,
+            "nulls": 4,
+            "p10": 0.0,
+            "p90": 0.0,
+            "samples": 5,
+            "sd": null
+          }
+        },
+        "narration": {
+          "samples": [
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                0
+              ],
+              "span": [
+                15,
+                62
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                1,
+                1
+              ],
+              "span": [
+                63,
+                115
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                2,
+                2
+              ],
+              "span": [
+                117,
+                155
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                4
+              ],
+              "span": [
+                178,
+                186
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                5,
+                5
+              ],
+              "span": [
+                187,
+                222
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                6
+              ],
+              "span": [
+                223,
+                321
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                7,
+                7
+              ],
+              "span": [
+                323,
+                344
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                10,
+                10
+              ],
+              "span": [
+                381,
+                392
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                12
+              ],
+              "span": [
+                415,
+                442
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                13,
+                13
+              ],
+              "span": [
+                443,
+                557
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                14,
+                14
+              ],
+              "span": [
+                559,
+                577
+              ],
+              "value": 0.0
+            }
+          ],
+          "smoothed": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "summary": {
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "min": 0.0,
+            "nulls": 4,
+            "p10": 0.0,
+            "p90": 0.0,
+            "samples": 11,
+            "sd": 0.0
+          }
+        }
+      }
+    },
+    "echo.epistrophe": {
+      "meta": {
+        "description": "Like echo.anaphora, for the closing words.",
+        "direction": "sentences ending the same way as the one before",
+        "family": "11b rhetorical echo",
+        "grain": "sentence",
+        "id": "echo.epistrophe",
+        "n": "shared closing words",
+        "needs": "none",
+        "range": [
+          0.0,
+          1.0
+        ],
+        "status": "experimental",
+        "streams": "all, narration, dialogue",
+        "tier": 1,
+        "unit": "share"
+      },
+      "streams": {
+        "all": {
+          "samples": [
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                0
+              ],
+              "span": [
+                15,
+                62
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                1,
+                1
+              ],
+              "span": [
+                63,
+                115
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                2,
+                2
+              ],
+              "span": [
+                117,
+                155
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                3
+              ],
+              "span": [
+                156,
+                176
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                4
+              ],
+              "span": [
+                178,
+                186
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                5,
+                5
+              ],
+              "span": [
+                187,
+                222
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                6
+              ],
+              "span": [
+                223,
+                321
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                7,
+                7
+              ],
+              "span": [
+                323,
+                344
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                8,
+                8
+              ],
+              "span": [
+                345,
+                372
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                9,
+                9
+              ],
+              "span": [
+                374,
+                380
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                10,
+                10
+              ],
+              "span": [
+                381,
+                392
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                11,
+                11
+              ],
+              "span": [
+                393,
+                408
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                12
+              ],
+              "span": [
+                415,
+                442
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                13,
+                13
+              ],
+              "span": [
+                443,
+                557
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                14,
+                14
+              ],
+              "span": [
+                559,
+                577
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                15,
+                15
+              ],
+              "span": [
+                578,
+                592
+              ],
+              "value": 0.0
+            }
+          ],
+          "smoothed": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "summary": {
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "min": 0.0,
+            "nulls": 2,
+            "p10": 0.0,
+            "p90": 0.0,
+            "samples": 16,
+            "sd": 0.0
+          }
+        },
+        "dialogue": {
+          "samples": [
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                3
+              ],
+              "span": [
+                156,
+                176
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                8,
+                8
+              ],
+              "span": [
+                345,
+                372
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                9,
+                9
+              ],
+              "span": [
+                374,
+                380
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                11,
+                11
+              ],
+              "span": [
+                393,
+                408
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                15,
+                15
+              ],
+              "span": [
+                578,
+                592
+              ],
+              "value": null
+            }
+          ],
+          "smoothed": [
+            null,
+            0.0,
+            0.0,
+            0.0,
+            null
+          ],
+          "summary": {
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "min": 0.0,
+            "nulls": 4,
+            "p10": 0.0,
+            "p90": 0.0,
+            "samples": 5,
+            "sd": null
+          }
+        },
+        "narration": {
+          "samples": [
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                0
+              ],
+              "span": [
+                15,
+                62
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                1,
+                1
+              ],
+              "span": [
+                63,
+                115
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                1,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                2,
+                2
+              ],
+              "span": [
+                117,
+                155
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                4
+              ],
+              "span": [
+                178,
+                186
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                5,
+                5
+              ],
+              "span": [
+                187,
+                222
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                6
+              ],
+              "span": [
+                223,
+                321
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                3,
+                3
+              ],
+              "scene": 0,
+              "sentences": [
+                7,
+                7
+              ],
+              "span": [
+                323,
+                344
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                4,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                10,
+                10
+              ],
+              "span": [
+                381,
+                392
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                12
+              ],
+              "span": [
+                415,
+                442
+              ],
+              "value": null
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                13,
+                13
+              ],
+              "span": [
+                443,
+                557
+              ],
+              "value": 0.0
+            },
+            {
+              "n": 0,
+              "paragraphs": [
+                6,
+                6
+              ],
+              "scene": 1,
+              "sentences": [
+                14,
+                14
+              ],
+              "span": [
+                559,
+                577
+              ],
+              "value": 0.0
+            }
+          ],
+          "smoothed": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "summary": {
+            "max": 0.0,
+            "mean": 0.0,
+            "median": 0.0,
+            "min": 0.0,
+            "nulls": 4,
+            "p10": 0.0,
+            "p90": 0.0,
+            "samples": 11,
+            "sd": 0.0
+          }
+        }
+      }
+    },
     "echo.exact_near": {
       "meta": {
         "description": "Like echo.near, but matching the exact word form.",
@@ -257,6 +1554,69 @@
         "streams": "all, narration, dialogue",
         "tier": 1,
         "unit": "Brysbaert 1–5"
+      },
+      "streams": {},
+      "unavailable": "resource_unavailable"
+    },
+    "orn.adj_density": {
+      "meta": {
+        "description": "Adjectives per 100 content words (words tagged noun, verb, adjective or adverb). Null under 10 content words. Needs the POS model.",
+        "direction": "more adjectives",
+        "family": "13 ornament",
+        "grain": "passage window (passage_words)",
+        "id": "orn.adj_density",
+        "n": "content words",
+        "needs": "pos",
+        "range": [
+          0.0,
+          null
+        ],
+        "status": "core",
+        "streams": "all, narration, dialogue",
+        "tier": 2,
+        "unit": "per 100 content words"
+      },
+      "streams": {},
+      "unavailable": "resource_unavailable"
+    },
+    "orn.adv_density": {
+      "meta": {
+        "description": "Adverbs per 100 content words (words tagged noun, verb, adjective or adverb). Null under 10 content words. Needs the POS model.",
+        "direction": "more adverbs",
+        "family": "13 ornament",
+        "grain": "passage window (passage_words)",
+        "id": "orn.adv_density",
+        "n": "content words",
+        "needs": "pos",
+        "range": [
+          0.0,
+          null
+        ],
+        "status": "core",
+        "streams": "all, narration, dialogue",
+        "tier": 2,
+        "unit": "per 100 content words"
+      },
+      "streams": {},
+      "unavailable": "resource_unavailable"
+    },
+    "orn.manner_adv_density": {
+      "meta": {
+        "description": "Adverbs ending in -ly, other than sentence, degree and time adverbs (really, finally, only…), per 100 content words. Needs the POS model.",
+        "direction": "more manner adverbs (slowly, softly)",
+        "family": "13 ornament",
+        "grain": "passage window (passage_words)",
+        "id": "orn.manner_adv_density",
+        "n": "content words",
+        "needs": "pos",
+        "range": [
+          0.0,
+          null
+        ],
+        "status": "experimental",
+        "streams": "all, narration, dialogue",
+        "tier": 2,
+        "unit": "per 100 content words"
       },
       "streams": {},
       "unavailable": "resource_unavailable"
@@ -13932,6 +15292,27 @@
           }
         }
       }
+    },
+    "syntax.pos_parallel": {
+      "meta": {
+        "description": "How alike a sentence's coarse word-class sequence (noun, verb, modifier, function word) is to the previous sentence's: 1 − normalised edit distance between their openings (the first m words of each, m = the shorter length, at most 12). Length itself is left to sentence.contrast. Null for the first sentence of a run or when either has under 3 words. Needs the POS model.",
+        "direction": "sentences built like their neighbour",
+        "family": "9 parallelism",
+        "grain": "sentence",
+        "id": "syntax.pos_parallel",
+        "n": "words",
+        "needs": "pos",
+        "range": [
+          0.0,
+          1.0
+        ],
+        "status": "core",
+        "streams": "all, narration, dialogue",
+        "tier": 2,
+        "unit": "similarity"
+      },
+      "streams": {},
+      "unavailable": "resource_unavailable"
     },
     "word.mono_frac": {
       "meta": {

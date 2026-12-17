@@ -1,0 +1,16 @@
+You are re-checking fixes in the Prose Sound Deck (Rust), in the current folder (C:\ProseStylist). Do not read the trials/ or assets/ folders, or anything under gui/ProseDeck/bin, gui/ProseDeck/obj or target/. Read files only: do not run any commands at all, not even git, and do not modify anything.
+
+Two reviews of the POS tagger change are in debate/reviews/p2pos_astra.md and debate/reviews/p2pos_neon.md. They have been addressed as follows:
+- pos.rs: model counts are checked against the bytes left before anything is reserved, and a weight list longer than 17 is refused; CoNLL-U multiword range rows ("1-2 don't") are kept as their surface form with the first part's tag; the last word of a sentence takes its punctuation feature only up to its own sentence's end.
+- deck-train: zero iterations and an incomplete treebank are refused; the new model must read back and score at least 85% on dev before it replaces the old one, through a temporary file and a rename.
+- transform.rs protected(): HTML character references (&amp; &#38; &#x26;) are protected.
+- lex.intensifiers: skips a run of intensifiers whatever separates them; "would/had/'d/or rather"; "rather … than"; heads that are not degrees (NON_GRADABLE: never, only, home, there …); more negators (nothing, nobody, none, neither, cannot, without); capitalises the next word only when the deleted word itself started with a capital.
+- punct.semicolon_to_stop: statements only (the sentence must end with a full stop); "; and/or/nor" is skipped; a semicolon after a colon is skipped; finite_clause() stops at who/whom/whose/which, relative "that" and SCONJ; never-past-tense participles (written, taken …) do not count as finite verbs; when the next word's first letter is already a capital or a digit, only the semicolon is replaced.
+- Article repair also looks past opening marks (* _ quotes) between the article and the edit.
+- profile.rs: sentence means are rounded like sample values; non-finite values are dropped; every bootstrap draw is now an exact Spearman r of the resampled complete pairs (each chapter weighted by how often it was drawn, using ranks computed with those weights; see PairRows), and the point estimate uses the same code with unit weights.
+- analysis.rs: family 13's content words are words tagged NOUN, PROPN, VERB, ADJ or ADV (not numbers), used for the minimum, the denominator and as the set the numerators count from; the report's parser label names the tagger when it is loaded; the POS signals are tier 2.
+- CLI: `deck suggest` says on stderr when the POS rules were not checked; the rule descriptions no longer duplicate the "needs the POS model" note.
+- fetch-assets.ps1: -Dest is resolved to an absolute path.
+- Declined: Astra's finding 12 (ornament windows ignore paragraph breaks). window_break_at is documented as applying to word windows (grain 1) only; ornament uses passage windows, like echo and concreteness.
+
+Check that each fix is correct and complete, and look for anything these fixes broke (panics, idempotence of the transforms, wrong statistics). Report concrete defects only, each with file:line, severity, the failing input and the fix. At most 8 findings. End with one line: "VERDICT: ready to commit" or "VERDICT: fix first", naming the findings that block.

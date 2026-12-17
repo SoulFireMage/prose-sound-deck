@@ -1,0 +1,21 @@
+1. **[crates/deck-core/src/transform.rs:705-715](file:///C:/ProseStylist/crates/deck-core/src/transform.rs#L705-L715)** and **[771-779](file:///C:/ProseStylist/crates/deck-core/src/transform.rs#L771-L779)** — **medium**
+   - **Failing input:** `"He pressed \"a\" very often."` with `lex.intensifiers` (`often` has vowel onset `AO1`), or `"He wrote \"a\" reply."` with `lex.phrase_map` (`reply` → `answer`, `force = true`). `word_before` strips `OPENING_MARKS` (which includes straight `"` and `*`) together with spaces from the end of `head`, and line 772 accepts spaces and `OPENING_MARKS` in any order in `text[a1..s.start]`. Because `"` closes the quotation directly after `a` (`"\" "`), `repair` reaches inside the quotes and rewrites `"a"` to `"an"`, producing `"He pressed \"an\" often."` / `"He wrote \"an\" answer."` (also violating Invariant 3's dialogue protection).
+   - **Fix:** Only skip opening marks that appear *after* a space following the article: in `word_before`, strip `OPENING_MARKS` first and spaces second (`head.trim_end_matches(|c: char| OPENING_MARKS.contains(c)).trim_end_matches(' ')`), and at line 772 require `let gap = &text[a1..s.start]; gap.starts_with(' ') && gap.trim_start_matches(' ').chars().all(|c| OPENING_MARKS.contains(c))`.
+
+2. **[crates/deck-core/src/transform.rs:1521](file:///C:/ProseStylist/crates/deck-core/src/transform.rs#L1521)** — **medium**
+   - **Failing input:** `"He waited; the house where she lived."` or `"He waited; the day when she left."` (with UD English-EWT tags: `house`/`day` `NOUN`, `where`/`when` `ADV`, `she` `PRON`, `lived`/`left` `VERB`). In UD English-EWT, relative `where`, `when`, and `why` are tagged `ADV` rather than `SCONJ`, so `finite_clause()` does not stop at them and accepts the relative clause's verb as a main verb, producing the fragments `"He waited. The house where she lived."` and `"He waited. The day when she left."`.
+   - **Fix:** Add `"where" | "when" | "why" | "wherever" | "whenever" | "whoever" | "whichever" | "whatever"` to the relative/subordinate stop list in `finite_clause()`.
+
+3. **[crates/deck-core/src/transform.rs:1561-1565](file:///C:/ProseStylist/crates/deck-core/src/transform.rs#L1561-L1565)** — **low**
+   - **Failing input:** With `dialogue = ["punct.semicolon_to_stop"]`, `"\"Did he run; did she stay?\" she asked."` (or `"\"What a night he had; what a storm it was!\" she cried."`). Because fiction sentence segmentation keeps the trailing dialogue tag in the same sentence, `body` ends with `.`, passing `!end.ends_with('.')` and producing `"\"Did he run. Did she stay?\" she asked."`.
+   - **Fix:** Also skip when the remainder of the sentence after `;` contains `?` or `!`: `if !end.ends_with('.') || p.text[k + 1..s.span.1].contains(['?', '!'])`.
+
+4. **[crates/deck-core/src/transform.rs:1471](file:///C:/ProseStylist/crates/deck-core/src/transform.rs#L1471)** — **low**
+   - **Failing input:** `"I would much rather quietly leave."` (with `quietly` `ADV`, `leave` `VERB`) or `"Would you rather quietly wait?"`. Checking only the immediately preceding word `prev` misses `would`/`had`/`'d` separated by `much`/`far` or an inverted subject pronoun when no `than` follows, producing `"I would much quietly leave."` (ungrammatical) and `"Would you quietly wait?"` (changes preference question to request).
+   - **Fix:** For `"rather"`, also skip when `prev` is `"much"`, `"far"`, or a subject pronoun (`i`/`you`/`he`/`she`/`we`/`they`) whose own `prev_tight` is `would`/`had` or ends with `'d`.
+
+5. **[crates/deck-core/src/profile.rs:82](file:///C:/ProseStylist/crates/deck-core/src/profile.rs#L82)**, **[86](file:///C:/ProseStylist/crates/deck-core/src/profile.rs#L86)** and **[149](file:///C:/ProseStylist/crates/deck-core/src/profile.rs#L149)** — **low**
+   - **Failing input:** `profile::median_mad(&[1.0, f64::NAN, 3.0])` (or `profile::build` on a report containing a `Some(f64::NAN)` sample). While `spearman`, `sentence_values`, and `PairRows` now drop non-finite values and use `total_cmp`, `median_mad` and `build_stat` still call `partial_cmp(...).unwrap()` and panic on `NaN`.
+   - **Fix:** Filter `x.is_finite()` before sorting and use `total_cmp` in `median_mad` and `build_stat`.
+
+VERDICT: fix first — findings 1 and 2 block.

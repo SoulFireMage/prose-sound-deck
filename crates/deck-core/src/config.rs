@@ -111,6 +111,10 @@ impl Config {
         if self.streams.is_empty() {
             return Err("at least one stream is required".into());
         }
+        let w = &self.pause_weights;
+        if [w.comma, w.semicolon, w.colon, w.dash, w.paren, w.ellipsis].iter().any(|x| !x.is_finite() || *x < 0.0) {
+            return Err("pause_weights must be finite numbers, zero or more".into());
+        }
         Ok(())
     }
 
@@ -125,5 +129,20 @@ impl Config {
 
     pub fn wants(&self, id: &str) -> bool {
         self.signals.is_empty() || self.signals.iter().any(|p| id.starts_with(p.as_str()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_weights_must_be_finite() {
+        let mut c = Config::default();
+        assert!(c.validate().is_ok());
+        c.pause_weights.comma = f64::NAN;
+        assert!(c.validate().unwrap_err().contains("pause_weights"));
+        c.pause_weights.comma = -1.0;
+        assert!(c.validate().is_err());
     }
 }

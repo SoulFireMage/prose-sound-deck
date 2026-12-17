@@ -1,0 +1,15 @@
+[package]
+name = "deck-train"
+description = "Offline training for the Prose Sound Deck POS tagger (not part of the deck binary)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "deck-train-pos"
+path = "src/main.rs"
+
+[dependencies]
+deck-core = { path = "../deck-core" }

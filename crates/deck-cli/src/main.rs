@@ -59,6 +59,13 @@ impl LexArgs {
                 }
             }
         }
+        // The POS model is built locally by deck-train (it derives from CC BY-SA data and is
+        // not distributed). Without it, the POS signals and transforms report unavailable.
+        let pos = assets.join("pos-ewt.bin");
+        if pos.is_file() {
+            let bytes = std::fs::read(&pos).with_context(|| format!("reading {}", pos.display()))?;
+            lex.load_tagger(&bytes).map_err(anyhow::Error::msg)?;
+        }
         if let Some(p) = &self.pronounce {
             lex.load_overrides(&read(p)?).map_err(anyhow::Error::msg)?;
         }
@@ -92,6 +99,11 @@ enum Cmd {
         #[arg(long)]
         words: bool,
     },
+    /// Show each word with its part-of-speech tag, one sentence per line (needs the POS model).
+    Tags {
+        /// Input file, or - for standard input.
+        input: String,
+    },
     /// Apply the deterministic transforms (no model calls).
     Transform(cmds::TransformArgs),
     /// Build, list or show reference profiles.
@@ -99,6 +111,8 @@ enum Cmd {
     Profile(cmds::ProfileCmd),
     /// Compare a chapter against a profile.
     Compare(cmds::CompareArgs),
+    /// Which signals move together in a profile's chapters (advisory).
+    Correlate(cmds::CorrelateArgs),
     /// List what the opinionated transforms would change, and passages outside a profile's range.
     Suggest(cmds::SuggestArgs),
     /// Mix a chapter: transforms, then a one-shot model rewrite of the passages that need it.
@@ -214,6 +228,7 @@ fn run() -> Result<()> {
         Cmd::Transform(a) => cmds::transform_cmd(a, &cli.lex),
         Cmd::Profile(c) => cmds::profile_cmd(c, &cli.lex),
         Cmd::Compare(a) => cmds::compare_cmd(a, &cli.lex),
+        Cmd::Correlate(a) => cmds::correlate_cmd(a),
         Cmd::Suggest(a) => cmds::suggest_cmd(a, &cli.lex),
         Cmd::Mix(a) => cmds::mix_cmd(a, &cli.lex),
         Cmd::Cache(c) => cmds::cache_cmd(c),
@@ -230,6 +245,18 @@ fn run() -> Result<()> {
         }
         Cmd::Config => {
             print!("{}", toml::to_string_pretty(&Config::default())?);
+            Ok(())
+        }
+        Cmd::Tags { input } => {
+            let lex = cli.lex.load()?;
+            let tagger = lex.tagger().context("no POS model: build it with `cargo run --release -p deck-train` (see the README)")?;
+            let src = read_input(&input)?;
+            let doc = deck_core::text::parse(&src, QuoteStyle::Auto);
+            let tags = tagger.tag_doc(&doc, &src);
+            for s in &doc.sentences {
+                let line: Vec<String> = (s.words.0..s.words.1).map(|i| format!("{}/{}", doc.words[i].text, deck_core::pos::TAGS[tags[i] as usize])).collect();
+                println!("{}", line.join(" "));
+            }
             Ok(())
         }
         Cmd::Segments { input, quote_style, words } => {

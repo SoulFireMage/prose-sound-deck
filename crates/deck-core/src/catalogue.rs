@@ -81,6 +81,35 @@ pub const CATALOGUE: &[SignalMeta] = &[
     m("echo.far", "11 echo", "fraction", Some(0.0), Some(1.0), "more long-range callbacks", P, "eligible content words", ANY, "Share of content words whose stem occurred echo_near_max+1..echo_far_max words earlier in the scene."),
     m("echo.exact_near", "11 echo", "fraction", Some(0.0), Some(1.0), "more nearby exact word repetition", P, "eligible content words", ANY, "Like echo.near, but matching the exact word form."),
     m("lex.concreteness", "12 concreteness", "Brysbaert 1–5", Some(1.0), Some(5.0), "more concrete, physical vocabulary", P, "content words found in the lexicon", ANY, "Mean concreteness rating of content words (lemma lookup by stem recovery). Needs the user-supplied lexicon."),
+    SignalMeta {
+        needs: "pos",
+        tier: 2,
+        ..m("syntax.pos_parallel", "9 parallelism", "similarity", Some(0.0), Some(1.0), "sentences built like their neighbour", "sentence", "words", ANY, "How alike a sentence's coarse word-class sequence (noun, verb, modifier, function word) is to the previous sentence's: 1 − normalised edit distance between their openings (the first m words of each, m = the shorter length, at most 12). Length itself is left to sentence.contrast. Null for the first sentence of a run or when either has under 3 words. Needs the POS model.")
+    },
+    SignalMeta {
+        status: "experimental",
+        ..m("echo.anaphora", "11b rhetorical echo", "share", Some(0.0), Some(1.0), "sentences opening the same way as the one before", "sentence", "shared opening words", ANY, "Shared opening words with the previous sentence (two or more, or one content word), as a share of three, capped at 1. Null for the first sentence of a run.")
+    },
+    SignalMeta {
+        status: "experimental",
+        ..m("echo.epistrophe", "11b rhetorical echo", "share", Some(0.0), Some(1.0), "sentences ending the same way as the one before", "sentence", "shared closing words", ANY, "Like echo.anaphora, for the closing words.")
+    },
+    SignalMeta {
+        needs: "pos",
+        tier: 2,
+        ..m("orn.adj_density", "13 ornament", "per 100 content words", Some(0.0), None, "more adjectives", P, "content words", ANY, "Adjectives per 100 content words (words tagged noun, verb, adjective or adverb). Null under 10 content words. Needs the POS model.")
+    },
+    SignalMeta {
+        needs: "pos",
+        tier: 2,
+        ..m("orn.adv_density", "13 ornament", "per 100 content words", Some(0.0), None, "more adverbs", P, "content words", ANY, "Adverbs per 100 content words (words tagged noun, verb, adjective or adverb). Null under 10 content words. Needs the POS model.")
+    },
+    SignalMeta {
+        needs: "pos",
+        tier: 2,
+        status: "experimental",
+        ..m("orn.manner_adv_density", "13 ornament", "per 100 content words", Some(0.0), None, "more manner adverbs (slowly, softly)", P, "content words", ANY, "Adverbs ending in -ly, other than sentence, degree and time adverbs (really, finally, only…), per 100 content words. Needs the POS model.")
+    },
     m("page.dialogue_frac", "14 page air", "fraction", Some(0.0), Some(1.0), "more of the text is dialogue", P, "words", "all", "Share of words inside quotation marks."),
     m("page.para_words", "14 page air", "words", Some(1.0), None, "longer paragraphs, less white space", "paragraph", "words", "all", "Words per paragraph."),
     m("page.dialogue_paras_per_1k", "14 page air", "per 1,000 words", Some(0.0), None, "more paragraphs containing dialogue", "window (page_window_words)", "paragraphs starting in the window", "all", "Paragraphs that contain dialogue, per 1,000 words. A proxy for dialogue pace, not an exact count of speaker turns."),

@@ -1,0 +1,16 @@
+You are reviewing the rest of phase P2 of the Prose Sound Deck, a Rust prose-analysis engine, in the current folder (C:\ProseStylist). Do not read the trials/ or assets/ folders, or anything under gui/ProseDeck/bin, gui/ProseDeck/obj or target/. Do not modify any files and do not run commands that change anything: this is a read-only review. Read files only. Do not run any commands at all, not even git: use only file-reading tools. The new files are crates/deck-core/src/pos.rs, crates/deck-core/src/pos/tests.rs and crates/deck-train/; the other changes are in the files named below.
+
+This change adds (spec_v2.md §5–8 and the P2 row of §11 describe the intent):
+- crates/deck-core/src/pos.rs: a greedy averaged-perceptron part-of-speech tagger over the 17 UD tags, with hashed features, a binary model format (to_bytes / from_bytes), training, evaluation, and a reader that turns UD CoNLL-U sentences into the engine's own words (clitics and hyphen compounds merged, punctuation dropped and kept as a "punctuation after" feature). Tests in crates/deck-core/src/pos/tests.rs.
+- crates/deck-train: an offline trainer binary (deck-train-pos) that reads UD English-EWT and writes assets/pos-ewt.bin. The model is CC BY-SA derived and stays local.
+- crates/deck-core/src/lexicon.rs: an optional tagger on the Lexicon; crates/deck-cli/src/main.rs loads assets/pos-ewt.bin when present, and adds `deck tags`.
+- crates/deck-core/src/analysis.rs + catalogue.rs: new signals syntax.pos_parallel (family 9), echo.anaphora / echo.epistrophe (11b, experimental), orn.adj_density / orn.adv_density / orn.manner_adv_density (13). POS signals report resource_unavailable without the model.
+- crates/deck-core/src/transform.rs: punct.semicolon_to_stop and lex.intensifiers (need the model), phrase_map entries with a `pos` constraint, and run-time gating when the model is missing. Tests in transform/tests.rs.
+- crates/deck-core/src/profile.rs: a correlation table stored in each profile (Spearman r over aligned sentence values, bootstrap by chapter), and `deck correlate` in crates/deck-cli/src/cmds.rs.
+- scripts/fetch-assets.ps1 -Treebank, README.md updates, gui/ProseDeck/Models.cs readable names.
+
+FOCUS: the two new transforms and the phrase_map POS constraint in transform.rs (meaning changes, capitalisation, spacing, idempotence, dialogue and protected text, article repair), the model gating, the CLI (deck tags, deck correlate, rules availability, suggest), the -Treebank script, and whether the README claims match the code.
+
+Report concrete defects only: wrong behaviour you can demonstrate with a specific input or state (a sentence, a model file, a profile, a CoNLL-U line), panics (index out of range, unwrap on None, slicing inside a UTF-8 character, NaN in a sort), nondeterminism, edits that change meaning or break text, wrong statistics, misleading documentation. Skip style preferences.
+
+For each finding give: file:line, severity (high / medium / low), the failing input or scenario, and the fix. Rank most severe first. At most 12 findings. End with one line: "VERDICT: ready to commit" or "VERDICT: fix first", naming the findings that block.

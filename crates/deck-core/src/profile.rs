@@ -48,6 +48,22 @@ pub struct Profile {
     pub chapters: Vec<ChapterInfo>,
     /// signal id → stream → statistics
     pub signals: BTreeMap<String, BTreeMap<String, Stat>>,
+    /// stream → signal pairs, for the advisory correlation report. Absent in older profiles.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub correlations: BTreeMap<String, Vec<Correlation>>,
+}
+
+/// Spearman correlation of two signals over aligned sentences, with a chapter bootstrap
+/// 95% interval (null with fewer than three chapters).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Correlation {
+    pub a: String,
+    pub b: String,
+    pub r: f64,
+    pub lo: Option<f64>,
+    pub hi: Option<f64>,
+    /// Sentences where both signals have a value.
+    pub n: usize,
 }
 
 /// Robust z: (x − median) / (1.4826 · MAD). None when MAD is zero or missing.
@@ -62,12 +78,12 @@ pub fn robust_z(x: f64, median: f64, mad: f64) -> Option<f64> {
 
 /// Median and MAD of a set of values.
 pub fn median_mad(values: &[f64]) -> (Option<f64>, Option<f64>) {
-    let mut v: Vec<f64> = values.to_vec();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    v.sort_by(|a, b| a.total_cmp(b));
     let med = quantile(&v, 0.5);
     let mad = med.map(|m| {
         let mut d: Vec<f64> = v.iter().map(|x| (x - m).abs()).collect();
-        d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        d.sort_by(|a, b| a.total_cmp(b));
         quantile(&d, 0.5).unwrap_or(0.0)
     });
     (med, mad)
@@ -129,8 +145,8 @@ fn spike_rate(seqs: &[Vec<&Sample>], lo: f64, hi: f64) -> Option<f64> {
 }
 
 fn build_stat(per_chapter: &[&[Sample]]) -> Stat {
-    let mut all: Vec<f64> = per_chapter.iter().flat_map(|s| s.iter().filter_map(|x| x.value)).collect();
-    all.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut all: Vec<f64> = per_chapter.iter().flat_map(|s| s.iter().filter_map(|x| x.value)).filter(|x| x.is_finite()).collect();
+    all.sort_by(|a, b| a.total_cmp(b));
     let n = all.len();
     let (median, mad) = median_mad(&all);
     let mean = if n > 0 { Some(all.iter().sum::<f64>() / n as f64) } else { None };
@@ -202,7 +218,204 @@ pub fn build(name: &str, chapters: &[(String, &Report)]) -> Result<Profile, Stri
         config_hash: hash.clone(),
         chapters: chapters.iter().map(|(n, r)| ChapterInfo { name: n.clone(), words: r.document.words }).collect(),
         signals,
+        correlations: correlations(chapters),
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Correlation (advisory): aligned sentence values, Spearman r, bootstrap by chapter
+// ---------------------------------------------------------------------------------------------
+
+/// The fewest shared sentences for a correlation to be reported.
+pub const MIN_CORRELATION_N: usize = 20;
+const BOOTSTRAP: usize = 200;
+
+/// Each signal's value on each sentence of one chapter: the mean of the samples that cover it.
+fn sentence_values(r: &Report, id: &str, stream: &str) -> Option<Vec<Option<f64>>> {
+    let samples = &r.signals.get(id)?.streams.get(stream)?.samples;
+    let n = r.document.sentences;
+    // Sample values carry six decimals, so they are summed exactly as integer millionths: two
+    // sentences whose means are equal get exactly equal values, and so the same rank.
+    let mut sum = vec![0i128; n];
+    let mut cnt = vec![0i128; n];
+    for s in samples {
+        let Some(v) = s.value.filter(|v| v.is_finite()) else { continue };
+        let micro = (v * 1e6).round() as i128;
+        for si in s.sentences[0]..=s.sentences[1].min(n.saturating_sub(1)) {
+            sum[si] += micro;
+            cnt[si] += 1;
+        }
+    }
+    Some(sum.iter().zip(&cnt).map(|(&s, &c)| (c > 0).then(|| s as f64 / c as f64 / 1e6)).collect())
+}
+
+/// Average ranks (ties share the mean rank).
+fn ranks(x: &[f64]) -> Vec<f64> {
+    let mut idx: Vec<usize> = (0..x.len()).collect();
+    idx.sort_by(|&a, &b| x[a].total_cmp(&x[b]));
+    let mut out = vec![0.0; x.len()];
+    let mut i = 0;
+    while i < idx.len() {
+        let mut j = i;
+        while j + 1 < idx.len() && x[idx[j + 1]] == x[idx[i]] {
+            j += 1;
+        }
+        let r = (i + j) as f64 / 2.0 + 1.0;
+        for k in i..=j {
+            out[idx[k]] = r;
+        }
+        i = j + 1;
+    }
+    out
+}
+
+fn pearson(x: &[f64], y: &[f64]) -> Option<f64> {
+    let n = x.len() as f64;
+    let (mx, my) = (x.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (a, b) in x.iter().zip(y) {
+        sxy += (a - mx) * (b - my);
+        sxx += (a - mx) * (a - mx);
+        syy += (b - my) * (b - my);
+    }
+    (sxx > 0.0 && syy > 0.0).then(|| sxy / (sxx * syy).sqrt())
+}
+
+/// Spearman r over the pairs where both values are finite.
+pub fn spearman(pairs: &[(f64, f64)]) -> Option<f64> {
+    let pairs: Vec<(f64, f64)> = pairs.iter().copied().filter(|(a, b)| a.is_finite() && b.is_finite()).collect();
+    if pairs.len() < 3 {
+        return None;
+    }
+    let x: Vec<f64> = pairs.iter().map(|p| p.0).collect();
+    let y: Vec<f64> = pairs.iter().map(|p| p.1).collect();
+    pearson(&ranks(&x), &ranks(&y))
+}
+
+/// One pair's complete observations, sorted once by each variable, so that the Spearman r of
+/// any chapter resample (each chapter counted as often as it was drawn) needs no new sort.
+struct PairRows {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    ch: Vec<usize>,
+    by_x: Vec<usize>,
+    by_y: Vec<usize>,
+}
+
+impl PairRows {
+    fn new(rows: Vec<(f64, f64, usize)>) -> Self {
+        let x: Vec<f64> = rows.iter().map(|r| r.0).collect();
+        let y: Vec<f64> = rows.iter().map(|r| r.1).collect();
+        let ch = rows.iter().map(|r| r.2).collect();
+        let mut by_x: Vec<usize> = (0..rows.len()).collect();
+        by_x.sort_by(|&a, &b| x[a].total_cmp(&x[b]));
+        let mut by_y: Vec<usize> = (0..rows.len()).collect();
+        by_y.sort_by(|&a, &b| y[a].total_cmp(&y[b]));
+        PairRows { x, y, ch, by_x, by_y }
+    }
+
+    /// Mid-ranks of the multiset in which row i appears w[ch[i]] times.
+    fn weighted_ranks(&self, v: &[f64], order: &[usize], w: &[f64]) -> Vec<f64> {
+        let mut out = vec![0.0; v.len()];
+        let mut done = 0.0;
+        let mut i = 0;
+        while i < order.len() {
+            let mut j = i;
+            let mut weight = 0.0;
+            while j < order.len() && v[order[j]] == v[order[i]] {
+                weight += w[self.ch[order[j]]];
+                j += 1;
+            }
+            let mid = done + (weight + 1.0) / 2.0;
+            for &k in &order[i..j] {
+                out[k] = mid;
+            }
+            done += weight;
+            i = j;
+        }
+        out
+    }
+
+    /// Spearman r of a resample: chapter c weighted w[c].
+    fn resampled(&self, w: &[f64]) -> Option<f64> {
+        let rx = self.weighted_ranks(&self.x, &self.by_x, w);
+        let ry = self.weighted_ranks(&self.y, &self.by_y, w);
+        let (mut n, mut sx, mut sy) = (0.0, 0.0, 0.0);
+        for i in 0..rx.len() {
+            let wi = w[self.ch[i]];
+            n += wi;
+            sx += wi * rx[i];
+            sy += wi * ry[i];
+        }
+        if n < 3.0 {
+            return None;
+        }
+        let (mx, my) = (sx / n, sy / n);
+        let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+        for i in 0..rx.len() {
+            let wi = w[self.ch[i]];
+            sxy += wi * (rx[i] - mx) * (ry[i] - my);
+            sxx += wi * (rx[i] - mx) * (rx[i] - mx);
+            syy += wi * (ry[i] - my) * (ry[i] - my);
+        }
+        (sxx > 0.0 && syy > 0.0).then(|| sxy / (sxx * syy).sqrt())
+    }
+}
+
+fn correlations(chapters: &[(String, &Report)]) -> BTreeMap<String, Vec<Correlation>> {
+    let mut out = BTreeMap::new();
+    let Some((_, first)) = chapters.first() else { return out };
+    let streams: Vec<&str> = first.signals.values().flat_map(|s| s.streams.keys().copied()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    for stream in streams {
+        // signal → per chapter → per sentence value
+        let ids: Vec<&str> = first.signals.iter().filter(|(_, s)| s.unavailable.is_none() && s.streams.contains_key(stream)).map(|(id, _)| *id).collect();
+        let table: Vec<Vec<Vec<Option<f64>>>> = ids
+            .iter()
+            .map(|id| chapters.iter().map(|(_, r)| sentence_values(r, id, stream).unwrap_or_default()).collect())
+            .collect();
+        let all: Vec<usize> = (0..chapters.len()).collect();
+        // The bootstrap draws whole chapters with replacement, the same draws for every pair:
+        // each draw becomes a weight per chapter (how many times it was drawn).
+        let mut seed: u64 = 0xc0_77e1_u64.wrapping_add(chapters.len() as u64);
+        let draws: Vec<Vec<f64>> = if chapters.len() >= 3 {
+            (0..BOOTSTRAP)
+                .map(|_| {
+                    let mut w = vec![0.0; chapters.len()];
+                    for _ in 0..chapters.len() {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        w[(seed >> 33) as usize % chapters.len()] += 1.0;
+                    }
+                    w
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut list = Vec::new();
+        for a in 0..ids.len() {
+            for b in a + 1..ids.len() {
+                let rows: Vec<(f64, f64, usize)> = all
+                    .iter()
+                    .flat_map(|&c| {
+                        let (xa, xb) = (&table[a][c], &table[b][c]);
+                        xa.iter().zip(xb).filter_map(move |(p, q)| Some(((*p)?, (*q)?, c)))
+                    })
+                    .collect();
+                if rows.len() < MIN_CORRELATION_N {
+                    continue;
+                }
+                let pr = PairRows::new(rows);
+                let Some(r) = pr.resampled(&vec![1.0; chapters.len()]) else { continue };
+                let mut boot: Vec<f64> = draws.iter().filter_map(|w| pr.resampled(w)).collect();
+                boot.sort_by(|x, y| x.total_cmp(y));
+                let (lo, hi) = if boot.len() >= BOOTSTRAP / 2 { (quantile(&boot, 0.025).map(round), quantile(&boot, 0.975).map(round)) } else { (None, None) };
+                list.push(Correlation { a: ids[a].into(), b: ids[b].into(), r: round(r), lo, hi, n: pr.x.len() });
+            }
+        }
+        list.sort_by(|x, y| y.r.abs().total_cmp(&x.r.abs()).then_with(|| (&x.a, &x.b).cmp(&(&y.a, &y.b))));
+        out.insert(stream.to_string(), list);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -343,6 +556,61 @@ mod tests {
     use super::*;
     use crate::lexicon::tests::mini;
     use crate::Config;
+
+    #[test]
+    fn ranks_share_ties_and_spearman_is_monotone() {
+        assert_eq!(ranks(&[10.0, 20.0, 20.0, 5.0]), vec![2.0, 3.5, 3.5, 1.0]);
+        let pairs: Vec<(f64, f64)> = (1..=10).map(|i| (i as f64, (i * i) as f64)).collect();
+        assert!((spearman(&pairs).unwrap() - 1.0).abs() < 1e-12);
+        let inv: Vec<(f64, f64)> = (1..=10).map(|i| (i as f64, -(i as f64).exp())).collect();
+        assert!((spearman(&inv).unwrap() + 1.0).abs() < 1e-12);
+        assert_eq!(spearman(&[(1.0, 1.0), (2.0, 1.0), (3.0, 1.0)]), None, "a constant has no correlation");
+    }
+
+    #[test]
+    fn weighted_resample_equals_explicit_duplication() {
+        // Chapter 0 drawn twice, chapter 1 once, chapter 2 not at all; with ties.
+        let rows = vec![(1.0, 2.0, 0), (2.0, 2.0, 0), (3.0, 1.0, 1), (3.0, 5.0, 1), (9.0, 4.0, 2), (4.0, 3.0, 0)];
+        let pr = PairRows::new(rows.clone());
+        let w = [2.0, 1.0, 0.0];
+        let mut expanded = Vec::new();
+        for &(x, y, c) in &rows {
+            for _ in 0..w[c] as usize {
+                expanded.push((x, y));
+            }
+        }
+        let want = spearman(&expanded).unwrap();
+        let got = pr.resampled(&w).unwrap();
+        assert!((want - got).abs() < 1e-12, "{want} vs {got}");
+        // Unit weights are the plain Spearman r.
+        let plain: Vec<(f64, f64)> = rows.iter().map(|r| (r.0, r.1)).collect();
+        assert!((pr.resampled(&[1.0, 1.0, 1.0]).unwrap() - spearman(&plain).unwrap()).abs() < 1e-12);
+        // Non-finite values are dropped, not a panic.
+        assert_eq!(spearman(&[(1.0, 1.0), (f64::NAN, 2.0), (3.0, 3.0)]), None);
+    }
+
+    #[test]
+    fn correlations_need_three_chapters_for_intervals() {
+        let lex = mini();
+        let cfg = Config::default();
+        let text = "The cat sat on the mat. ".repeat(30) + &"A dog ran far away, quickly. ".repeat(30);
+        let r1 = crate::analyze(&text, &lex, &cfg).unwrap();
+        let two = build("two", &[("a".into(), &r1), ("b".into(), &r1)]).unwrap();
+        let list = &two.correlations["all"];
+        let c = list.iter().find(|c| c.a == "pause.comma" && c.b == "pause.density").expect("pair present");
+        assert!(c.r > 0.9 && c.lo.is_none() && c.hi.is_none(), "{c:?}");
+        let three = build("three", &[("a".into(), &r1), ("b".into(), &r1), ("c".into(), &r1)]).unwrap();
+        let c = three.correlations["all"].iter().find(|c| c.a == "pause.comma" && c.b == "pause.density").unwrap();
+        assert!(c.lo.is_some() && c.lo <= Some(c.r) && c.hi >= Some(c.r), "{c:?}");
+        // Sorted by strength.
+        let rs: Vec<f64> = three.correlations["all"].iter().map(|c| c.r.abs()).collect();
+        assert!(rs.windows(2).all(|w| w[0] >= w[1]));
+        // Older profiles without the table still load.
+        let mut v = serde_json::to_value(&three).unwrap();
+        v.as_object_mut().unwrap().remove("correlations");
+        let back: Profile = serde_json::from_value(v).unwrap();
+        assert!(back.correlations.is_empty());
+    }
 
     #[test]
     fn robust_z_and_mad() {

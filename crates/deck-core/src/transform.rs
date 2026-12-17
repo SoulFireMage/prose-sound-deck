@@ -52,8 +52,8 @@ pub const RULES: &[RuleMeta] = &[
     r("tag.drop_adverb", Safety::Opinionated, 1, true, "Remove a manner adverb directly after a dialogue tag verb (said softly)."),
     r("lex.contractions", Safety::Opinionated, 1, true, "Expand or contract from explicit tables. 's and 'd are never touched."),
     r("punct.parens_to_dashes", Safety::Opinionated, 1, true, "A mid-sentence (aside) becomes a dashed aside."),
-    r("punct.semicolon_to_stop", Safety::Opinionated, 2, true, "A semicolon between two main clauses becomes a full stop. Needs the POS tagger."),
-    r("lex.intensifiers", Safety::Opinionated, 2, true, "Delete very/really/rather/somewhat before an adjective or adverb. Needs the POS tagger."),
+    r("punct.semicolon_to_stop", Safety::Opinionated, 2, true, "A semicolon between two main clauses of a statement becomes a full stop."),
+    r("lex.intensifiers", Safety::Opinionated, 2, true, "Delete very/really/rather/somewhat before a gradable adjective or adverb."),
     r("para.split_speaker", Safety::Opinionated, 1, false, "Start a new paragraph when a different named speaker begins talking."),
     r("para.split_long", Safety::Opinionated, 1, false, "Split narration paragraphs over split_long_words at the sentence boundary nearest the middle."),
 ];
@@ -62,8 +62,13 @@ pub fn rule(id: &str) -> Option<&'static RuleMeta> {
     RULES.iter().find(|m| m.id == id)
 }
 
-/// The phase the engine currently implements.
-pub const IMPLEMENTED_PHASE: u8 = 1;
+/// The phase the engine currently implements. Phase-2 rules also need the POS model at run time.
+pub const IMPLEMENTED_PHASE: u8 = 2;
+
+/// Does this rule need the POS tagger?
+pub fn needs_pos(m: &RuleMeta) -> bool {
+    m.phase >= 2
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -92,7 +97,8 @@ pub struct PhraseEntry {
     pub replace: String,
     /// Allow a single-word entry (otherwise only multi-word phrases apply).
     pub force: bool,
-    /// Part-of-speech constraint, e.g. "NOUN". Needs the POS tagger (P2).
+    /// Part-of-speech constraint on the first word, e.g. "NOUN" (a Universal Dependencies tag).
+    /// A constrained single word applies without `force`. Needs the POS model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<String>,
     /// Also edit inside dialogue.
@@ -170,11 +176,19 @@ impl TransformConfig {
             check(o)?;
         }
         for e in &self.phrase_map {
-            if e.pos.is_some() {
-                return Err(format!("phrase_map entry '{}' has a POS constraint, which needs the POS tagger (P2)", e.find));
+            if let Some(t) = &e.pos {
+                if crate::pos::tag_id(&t.to_uppercase()).is_none() {
+                    return Err(format!("phrase_map entry '{}': unknown POS tag '{t}' (use NOUN, VERB, ADJ, ADV …)", e.find));
+                }
             }
             if e.find.split_whitespace().next().is_none() {
                 return Err("phrase_map entry with an empty 'find'".into());
+            }
+            // The repair pass rewrites a/an after every lexical edit; a table entry for them would
+            // fire again on the next run.
+            let toks: Vec<String> = e.find.split_whitespace().map(|t| t.to_lowercase()).collect();
+            if toks.len() == 1 && (toks[0] == "a" || toks[0] == "an") {
+                return Err(format!("phrase_map entry '{}': the articles a/an are managed by the repair pass", e.find));
             }
         }
         if self.split_long_words < 20 {
@@ -337,6 +351,8 @@ struct Pass<'a> {
     /// This rule may edit dialogue.
     dialogue_ok: bool,
     nl: &'static str,
+    /// POS tags per word, for the rules that need them.
+    tags: Option<Vec<u8>>,
 }
 
 impl Pass<'_> {
@@ -531,6 +547,32 @@ fn protected(text: &str, doc: &Doc, lex: &Lexicon, locked: &[String]) -> Vec<(us
             r.push((w.span.0, w.span.1));
         }
     }
+    // HTML character references (&amp; &#38; &#x26;): their semicolons are not punctuation.
+    {
+        let b = text.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'&' {
+                let mut j = i + 1;
+                if b.get(j) == Some(&b'#') {
+                    j += 1;
+                    if matches!(b.get(j), Some(b'x' | b'X')) {
+                        j += 1;
+                    }
+                }
+                let start = j;
+                while j < b.len() && j - start < 32 && b[j].is_ascii_alphanumeric() {
+                    j += 1;
+                }
+                if j > start && b.get(j) == Some(&b';') {
+                    r.push((i, j + 1));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
     // Locked literals.
     for lit in locked.iter().filter(|l| !l.is_empty()) {
         let mut from = 0;
@@ -557,6 +599,12 @@ fn protected(text: &str, doc: &Doc, lex: &Lexicon, locked: &[String]) -> Vec<(us
 /// Apply the enabled transforms in order. `style` is the analysis quote style.
 pub fn run(src: &str, lex: &Lexicon, cfg: &TransformConfig, style: QuoteStyle) -> Result<TransformOutput, String> {
     let rules = cfg.enabled()?;
+    if lex.tagger().is_none() {
+        let want = rules.iter().find(|m| needs_pos(m) || (m.id == "lex.phrase_map" && cfg.phrase_map.iter().any(|e| e.pos.is_some())));
+        if let Some(m) = want {
+            return Err(format!("transform '{}' needs the POS model (pos-ewt.bin), which is not installed; see the README to build it", m.id));
+        }
+    }
     let mut text = src.to_string();
     let mut logs = Vec::new();
     let mut style = style;
@@ -567,7 +615,9 @@ pub fn run(src: &str, lex: &Lexicon, cfg: &TransformConfig, style: QuoteStyle) -
         let names = detect_names(&doc, lex);
         let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let dialogue_ok = cfg.dialogue.iter().any(|d| d == meta.id) || !meta.lexical;
-        let p = Pass { text: &text, doc, mask, cfg, names, dialogue_ok, nl };
+        let wants_tags = needs_pos(meta) || (meta.id == "lex.phrase_map" && cfg.phrase_map.iter().any(|e| e.pos.is_some()));
+        let tags = if wants_tags { lex.tagger().map(|t| t.tag_doc(&doc, &text)) } else { None };
+        let p = Pass { text: &text, doc, mask, cfg, names, dialogue_ok, nl, tags };
         let (edits, mut skipped) = match meta.id {
             "typo.whitespace" => r_whitespace(&p),
             "typo.dashes_ellipses" => r_dashes(&p),
@@ -578,6 +628,8 @@ pub fn run(src: &str, lex: &Lexicon, cfg: &TransformConfig, style: QuoteStyle) -
             "tag.drop_adverb" => r_drop_adverb(&p),
             "lex.contractions" => r_contractions(&p),
             "punct.parens_to_dashes" => r_parens(&p),
+            "punct.semicolon_to_stop" => r_semicolon(&p),
+            "lex.intensifiers" => r_intensifiers(&p),
             "para.split_speaker" => r_split_speaker(&p),
             "para.split_long" => r_split_long(&p),
             other => return Err(format!("transform '{other}' is not implemented")),
@@ -658,11 +710,20 @@ fn is_word_char(c: char) -> bool {
 /// The word ending at or before `pos` (skipping spaces): (start, end).
 fn word_before(text: &str, pos: usize) -> Option<(usize, usize)> {
     let head = &text[..pos];
-    let trimmed = head.trim_end_matches(' ');
+    let mut trimmed = head.trim_end_matches(' ');
+    // Opening marks between the article and the edit ("a *very old*") are skipped too, but only
+    // when a space comes before them: a mark straight after a word closes it ("A" very).
+    let marks = trimmed.trim_end_matches(|c: char| OPENING_MARKS.contains(c));
+    if marks.len() < trimmed.len() && marks.ends_with(' ') {
+        trimmed = marks.trim_end_matches(' ');
+    }
     let end = trimmed.len();
     let start = trimmed.char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map(|(i, _)| i)?;
     Some((start, end))
 }
+
+/// Inline marks that may sit between an article and its word.
+const OPENING_MARKS: &str = "*_“‘\"'";
 
 /// The word starting at or after `pos` (skipping spaces and opening marks).
 fn word_after(text: &str, pos: usize) -> Option<(usize, usize)> {
@@ -719,7 +780,9 @@ fn repair(text: &str, sites: &[Site], lex: &Lexicon) -> Vec<Edit> {
     for s in sites {
         // a/an before the site, when the site changed the following word.
         if let Some((a0, a1)) = word_before(text, s.start) {
-            if text[a1..s.start].chars().all(|c| c == ' ') {
+            let gap = &text[a1..s.start];
+            let opening_only = gap.starts_with(' ') && gap.chars().all(|c| c == ' ' || OPENING_MARKS.contains(c));
+            if gap.chars().all(|c| c == ' ') || opening_only {
                 if let Some((w0, w1)) = word_after(text, s.start) {
                     if let Some((x, y, n)) = article(a0, a1, w0, w1) {
                         add(x, y, n);
@@ -1178,6 +1241,13 @@ impl Pass<'_> {
         let n = self.doc.words.get(i + 1)?;
         (n.sentence == w.sentence && self.gap_is_space(w.span.1, n.span.0)).then_some(i + 1)
     }
+    /// Like prev_tight, but also across inline emphasis marks (* and _).
+    fn prev_loose(&self, i: usize) -> Option<usize> {
+        let w = &self.doc.words[i];
+        let pw = self.doc.words.get(i.checked_sub(1)?)?;
+        let gap = self.text.get(pw.span.1..w.span.0)?;
+        (pw.sentence == w.sentence && gap.chars().all(|c| c == ' ' || c == '*' || c == '_')).then_some(i - 1)
+    }
     fn prev_tight(&self, i: usize) -> Option<usize> {
         let w = &self.doc.words[i];
         let pw = self.doc.words.get(i.checked_sub(1)?)?;
@@ -1201,7 +1271,7 @@ fn r_phrase_map(p: &Pass) -> (Vec<Edit>, Vec<Skip>) {
     let mut entries: Vec<(Vec<String>, &PhraseEntry)> = Vec::new();
     for e in &p.cfg.phrase_map {
         let toks: Vec<String> = e.find.split_whitespace().map(|t| t.to_lowercase().replace('’', "'")).collect();
-        if toks.len() == 1 && !e.force {
+        if toks.len() == 1 && !e.force && e.pos.is_none() {
             skipped.push(Skip { rule: R, span: [0, 0], text: e.find.clone(), reason: "single-word entry without force" });
             continue;
         }
@@ -1224,6 +1294,12 @@ fn r_phrase_map(p: &Pass) -> (Vec<Edit>, Vec<Skip>) {
                 }
                 if &words[k].lower != t {
                     continue 'entry;
+                }
+            }
+            if let Some(t) = &e.pos {
+                let want = crate::pos::tag_id(&t.to_uppercase());
+                if p.tags.as_ref().map(|tags| tags[i]) != want {
+                    continue;
                 }
             }
             let dlg_ok = e.dialogue || p.dialogue_ok;
@@ -1356,6 +1432,206 @@ fn r_drop_adverb(p: &Pass) -> (Vec<Edit>, Vec<Skip>) {
             }
         }
         edits.push(p.edit(R, pw.span.1, w.span.1, ""));
+    }
+    (edits, skipped)
+}
+
+// ---------------------------------------------------------------------------------------------
+// lex.intensifiers and punct.semicolon_to_stop (need the POS tagger)
+// ---------------------------------------------------------------------------------------------
+
+const INTENSIFIERS: &[&str] = &["very", "really", "rather", "somewhat"];
+/// Words after which an intensifier carries the meaning ("not very", "never really").
+const NEGATORS: &[&str] = &["not", "never", "no", "nor", "hardly", "barely", "scarcely", "nothing", "nobody", "none", "neither", "cannot", "without"];
+/// Adverbs that are not a degree, so an intensifier before them is doing other work
+/// ("really home", "really only", "rather never"): left alone.
+const NON_GRADABLE: &[&str] = &[
+    "never", "always", "only", "just", "even", "still", "already", "almost", "here", "there", "home", "back", "away", "now",
+    "then", "again", "over", "out", "up", "down", "off", "also", "ever", "soon", "later", "yet", "together", "alone", "apart",
+    "not", "once", "twice", "today", "tonight", "tomorrow", "yesterday", "everywhere", "nowhere", "somewhere", "anywhere",
+];
+/// Heads where dropping the intensifier changes the phrase ("very much", "very well", "rather more").
+const FIXED_HEADS: &[&str] = &["much", "well", "more", "less", "most", "least", "many", "few", "little", "very", "so", "too", "enough"];
+/// Determiners before an emphatic "very" ("the very man", "his very words", "the very best").
+const EMPHATIC_DETS: &[&str] = &["the", "this", "that", "these", "those", "his", "her", "its", "their", "my", "your", "our"];
+
+fn r_intensifiers(p: &Pass) -> (Vec<Edit>, Vec<Skip>) {
+    const R: &str = "lex.intensifiers";
+    let Some(tags) = &p.tags else { return (Vec::new(), Vec::new()) };
+    let words = &p.doc.words;
+    let mut edits = Vec::new();
+    let mut skipped = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if !INTENSIFIERS.contains(&w.lower.as_str()) || !p.editable(i) {
+            continue;
+        }
+        let Some(n) = p.next_tight(i) else { continue };
+        if !matches!(tags[n], crate::pos::ADJ | crate::pos::ADV) || !p.editable(n) {
+            continue;
+        }
+        if FIXED_HEADS.contains(&words[n].lower.as_str()) || NON_GRADABLE.contains(&words[n].lower.as_str()) {
+            skipped.push(p.skip(R, w.span.0, words[n].span.1, "fixed phrase or not a degree"));
+            continue;
+        }
+        // A run of intensifiers ("very, very", "really very", "really rather") is left whole,
+        // whatever punctuation separates them, so a second pass finds nothing new.
+        let same_sentence = |j: usize| words.get(j).filter(|x| x.sentence == w.sentence);
+        let near = |j: Option<&crate::text::Word>| j.is_some_and(|x| INTENSIFIERS.contains(&x.lower.as_str()));
+        if near(i.checked_sub(1).and_then(same_sentence)) || near(same_sentence(i + 1)) {
+            skipped.push(p.skip(R, w.span.0, words[n].span.1, "repeated intensifier"));
+            continue;
+        }
+        // "rather … than": a comparison, not a degree.
+        if w.lower == "rather" && words[n..].iter().take_while(|x| x.sentence == w.sentence).any(|x| x.lower == "than") {
+            skipped.push(p.skip(R, w.span.0, words[n].span.1, "rather … than"));
+            continue;
+        }
+        // The word before, looking through inline formatting ("not *very tired*").
+        let prev = p.prev_loose(i).map(|x| words[x].lower.as_str());
+        // "would rather", "I'd rather", "had rather": a preference. "or rather": a correction.
+        // Also two words back: "would much rather", "would you rather", "I'd far rather".
+        let prev2 = p.prev_loose(i).and_then(|x| p.prev_loose(x)).map(|x| words[x].lower.as_str());
+        let wants = |x: &str| x == "would" || x == "had" || x.ends_with("'d") || x.ends_with("’d");
+        if w.lower == "rather" && (prev.is_some_and(|x| wants(x) || x == "or") || prev2.is_some_and(wants)) {
+            skipped.push(p.skip(R, w.span.0, words[n].span.1, "preference (would rather)"));
+            continue;
+        }
+        if prev.is_some_and(|x| NEGATORS.contains(&x) || x.ends_with("n't") || x.ends_with("n’t")) {
+            skipped.push(p.skip(R, w.span.0, words[n].span.1, "after a negation"));
+            continue;
+        }
+        if w.lower == "very" && (tags[i] == crate::pos::ADJ || prev.is_some_and(|x| EMPHATIC_DETS.contains(&x))) {
+            skipped.push(p.skip(R, w.span.0, words[n].span.1, "emphatic very"));
+            continue;
+        }
+        if w.sentence_initial && w.text.starts_with(|c: char| c.is_uppercase()) {
+            // "Very slowly, she …" → "Slowly, she …" (a lowercase "very" after a bracket or
+            // colon is simply removed).
+            let next = &p.text[words[n].span.0..words[n].span.1];
+            let mut cs = next.chars();
+            let first = cs.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+            edits.push(p.edit(R, w.span.0, words[n].span.1, format!("{first}{}", cs.as_str())));
+        } else {
+            edits.push(p.edit(R, w.span.0, words[n].span.0, ""));
+        }
+    }
+    (edits, skipped)
+}
+
+/// Past participles that are never a past tense: "a letter written in haste" has no finite verb.
+const PARTICIPLES: &[&str] = &[
+    "written", "taken", "given", "broken", "spoken", "chosen", "forgotten", "fallen", "hidden", "eaten", "driven", "ridden",
+    "risen", "stolen", "frozen", "woken", "beaten", "bitten", "shaken", "sworn", "torn", "worn", "born", "borne", "drawn",
+    "grown", "known", "shown", "thrown", "flown", "blown", "seen", "done", "gone", "been", "begun", "sung", "rung", "swum",
+    "drunk", "sunk", "forbidden", "mistaken", "undertaken", "overtaken", "proven", "sewn", "sown", "slain", "spun",
+];
+
+/// Words that open a clause which cannot stand alone as a sentence.
+const SUBORDINATE_OPENERS: &[&str] = &[
+    "which", "who", "whom", "whose", "that", "where", "when", "while", "whilst", "although", "though", "because", "if",
+    "unless", "whereas", "since", "as", "until", "till", "before", "after", "once", "whether", "so",
+];
+
+/// Does a clause (word indices) have a finite main verb with a subject before it? A verb after
+/// a relative or subordinating word ("the man who stayed") belongs to that inner clause, so the
+/// search stops there.
+fn finite_clause(p: &Pass, tags: &[u8], idx: &[usize]) -> bool {
+    use crate::pos::{AUX, NOUN, NUM, PRON, PROPN, SCONJ, VERB};
+    let words = &p.doc.words;
+    let mut subject = false;
+    for (k, &i) in idx.iter().enumerate() {
+        let t = tags[i];
+        let w = words[i].lower.as_str();
+        // "who'd", "who's", "which'll" introduce a relative clause too.
+        let base = w.split(['\'', '’']).next().unwrap_or(w);
+        // Relative "where/when/why" are tagged ADV in UD, so they are named here.
+        if matches!(base, "who" | "whom" | "whose" | "which" | "where" | "when" | "why" | "wherever" | "whenever" | "whoever" | "whichever" | "whatever")
+            || t == SCONJ || (base == "that" && t == PRON && base.len() == w.len()) {
+            return false;
+        }
+        if matches!(t, PRON | NOUN | PROPN | NUM) {
+            subject = true;
+            continue;
+        }
+        if !subject {
+            continue;
+        }
+        let after_to = k > 0 && words[idx[k - 1]].lower == "to";
+        if t == AUX && !after_to && !matches!(w, "be" | "been" | "being") {
+            return true;
+        }
+        if t == VERB && !after_to && !w.ends_with("ing") && !PARTICIPLES.contains(&w) {
+            return true;
+        }
+    }
+    false
+}
+
+fn r_semicolon(p: &Pass) -> (Vec<Edit>, Vec<Skip>) {
+    const R: &str = "punct.semicolon_to_stop";
+    let Some(tags) = &p.tags else { return (Vec::new(), Vec::new()) };
+    let words = &p.doc.words;
+    let mut edits = Vec::new();
+    let mut skipped = Vec::new();
+    for s in &p.doc.sentences {
+        let body = &p.text[s.span.0..s.span.1];
+        let semis: Vec<usize> = body.match_indices(';').map(|(k, _)| s.span.0 + k).filter(|&k| !p.masked(k, k + 1)).collect();
+        match semis.len() {
+            0 => continue,
+            1 => {}
+            _ => {
+                skipped.push(p.skip(R, s.span.0, s.span.1, "two or more semicolons (likely a list)"));
+                continue;
+            }
+        }
+        let k = semis[0];
+        // Only statements: a question or exclamation keeps its single terminal mark.
+        let end = body.trim_end_matches(|c: char| c.is_whitespace() || "\"'”’)]*_".contains(c));
+        if !end.ends_with('.') || p.text[k + 1..s.span.1].contains(['?', '!']) {
+            skipped.push(p.skip(R, k, k + 1, "not a statement"));
+            continue;
+        }
+        let left: Vec<usize> = (s.words.0..s.words.1).filter(|&i| words[i].span.1 <= k).collect();
+        let right: Vec<usize> = (s.words.0..s.words.1).filter(|&i| words[i].span.0 > k).collect();
+        let (Some(&l0), Some(&r0)) = (left.first(), right.first()) else { continue };
+        if left.iter().chain(&right).any(|&i| !p.editable(i)) {
+            continue;
+        }
+        let gap = &p.text[k + 1..words[r0].span.0];
+        if gap.is_empty() || !gap.chars().all(|c| c == ' ') {
+            skipped.push(p.skip(R, k, words[r0].span.1, "unusual spacing or punctuation after the semicolon"));
+            continue;
+        }
+        let before = &p.text[s.span.0..k];
+        if before.matches('(').count() > before.matches(')').count() {
+            skipped.push(p.skip(R, k, k + 1, "inside brackets"));
+            continue;
+        }
+        if before.contains(':') {
+            skipped.push(p.skip(R, k, k + 1, "after a colon (likely a list)"));
+            continue;
+        }
+        let opener = |i: usize| SUBORDINATE_OPENERS.contains(&words[i].lower.as_str()) || tags[i] == crate::pos::SCONJ;
+        if matches!(words[r0].lower.as_str(), "and" | "or" | "nor") {
+            skipped.push(p.skip(R, k, words[r0].span.1, "coordinated list item"));
+            continue;
+        }
+        if opener(l0) || opener(r0) {
+            skipped.push(p.skip(R, k, words[r0].span.1, "a clause is subordinate"));
+            continue;
+        }
+        if !finite_clause(p, tags, &left) || !finite_clause(p, tags, &right) {
+            skipped.push(p.skip(R, k, words[r0].span.1, "no finite main verb on one side"));
+            continue;
+        }
+        let c0 = p.text[words[r0].span.0..].chars().next().unwrap_or(' ');
+        let cap: String = c0.to_uppercase().collect();
+        if cap == c0.to_string() {
+            // Already a capital (or a number, or a protected name): only the mark changes.
+            edits.push(p.edit(R, k, k + 1, "."));
+        } else {
+            edits.push(p.edit(R, k, words[r0].span.0 + c0.len_utf8(), format!(".{gap}{cap}")));
+        }
     }
     (edits, skipped)
 }

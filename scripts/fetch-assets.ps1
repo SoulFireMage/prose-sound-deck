@@ -2,10 +2,14 @@
 # CMUdict: BSD-style licence (see assets/LICENSE-cmudict after download).
 # Brysbaert et al. (2014) concreteness ratings: research data set, downloaded for local use only.
 # It is NOT redistributed by this repository. Check its terms before bundling it anywhere.
-param([string]$Dest = (Join-Path $PSScriptRoot "..\assets"))
+# -Treebank also fetches UD English-EWT (CC BY-SA 4.0, about 19 MB) into assets/ud-ewt and
+# trains the POS model (assets/pos-ewt.bin) with deck-train. Both stay local: the model is
+# derived from CC BY-SA data, so it is not committed or redistributed.
+param([string]$Dest = (Join-Path $PSScriptRoot "..\assets"), [switch]$Treebank)
 
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force $Dest | Out-Null
+$Dest = (Resolve-Path $Dest).Path   # absolute, so the trainer finds it from the repo root
 
 $files = @(
     @{ Url = "https://raw.githubusercontent.com/cmusphinx/cmudict/master/cmudict.dict"; Out = "cmudict.dict" },
@@ -25,4 +29,21 @@ foreach ($f in $files) {
         if ($f.Optional) { Write-Warning "optional asset $($f.Out) not fetched: $($_.Exception.Message)" }
         else { throw }
     }
+}
+
+if ($Treebank) {
+    $ud = Join-Path $Dest "ud-ewt"
+    New-Item -ItemType Directory -Force $ud | Out-Null
+    $base = "https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/master"
+    foreach ($name in @("en_ewt-ud-train.conllu", "en_ewt-ud-dev.conllu", "en_ewt-ud-test.conllu", "LICENSE.txt", "README.md")) {
+        $target = Join-Path $ud $name
+        if (Test-Path $target) { Write-Host "exists  ud-ewt/$name"; continue }
+        Invoke-WebRequest -Uri "$base/$name" -OutFile $target -UseBasicParsing
+        Write-Host "fetched ud-ewt/$name ($((Get-Item $target).Length) bytes)"
+    }
+    Push-Location (Join-Path $PSScriptRoot "..")
+    try {
+        cargo run --release -p deck-train -- $Dest
+        if ($LASTEXITCODE -ne 0) { throw "deck-train failed" }
+    } finally { Pop-Location }
 }
