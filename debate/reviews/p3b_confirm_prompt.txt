@@ -1,0 +1,13 @@
+Final confirmation for P3b of Prose Sound Deck (Rust workspace in this folder). READ-ONLY: run no commands at all (not even git), do not open anything under trials/ or assets/, and do not quote chapter text. Read code with your file tools only.
+
+The second re-checks are debate/reviews/p3b_recheck2_astra.md and debate/reviews/p3b_recheck2_neon.md. Every point in them was addressed:
+
+1. Hard/symbolic links: every output and report is now written by write_out (fresh exclusive temp file, then rename over the name), so a link to the chapter is replaced, never written through. The temp file is removed if the rename fails. (crates/deck-cli/src/cmds.rs: write_out, transform_cmd, profile save, apply_cmd, mix_cmd.)
+2. check_paths now covers every input: mix (preset, config, curve files, replay file; checked before anything is loaded; the chapter once the mode is known), apply (patch file and config first, then the chapter, which apply's text may replace), transform (preset, config, then the input). Tests: hard link, relative vs absolute alias, Windows case.
+3. validate(): para_lens arithmetic uses checked_add with bounds and char-boundary checks; empty replacements or zero paragraph lengths are refused; para_ranges() now takes the paragraph count from the validated patch paras, so an empty para_lens still requires the same paragraph count.
+4. One edit cost: Plan::edit_cost uses Plan::island_texts (the island's own text between paragraphs), which equals review's (expected, replacement), so gate, review and apply measure edits identically.
+5. Price provenance per price: ProviderConfig.price_in_inferred / price_out_inferred (serialized when true); with_defaults refills each inferred price for the model (or clears it for other providers or unknown models); CLI overrides clear only their own flag. Test asserts exact Opus prices after a save/reload, including a mixed given/inferred pair.
+6. Billed::Usage carries the provider's reported cost; failed billed calls prefer it over list prices.
+7. Wording: interaction warning distinguishes "other places" from a different count; README and --max-cost help say the input part is an estimate.
+
+Please confirm each, report anything new, and say plainly whether anything should block the commit. Keep it short. Write markdown.

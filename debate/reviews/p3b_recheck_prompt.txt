@@ -1,0 +1,27 @@
+Re-check of P3b fixes for Prose Sound Deck (Rust workspace in this folder). READ-ONLY: run no commands at all (not even git), do not open anything under trials/ or assets/, and do not quote chapter text. Read the code with your file tools only.
+
+Your earlier review is in debate/reviews/p3b_astra.md (Astra) or debate/reviews/p3b_neon.md (Neon); the other reviewer's is beside it. Both were addressed as follows. Please verify each fix in the code, say whether it is correct and complete, and report anything new it introduced. Rank remaining problems by severity; say plainly if none are serious.
+
+Fixes (files: crates/deck-core/src/mix/review.rs, crates/deck-core/src/mix.rs, crates/deck-core/src/preset.rs, crates/deck-mix/src/lib.rs, crates/deck-mix/src/provider.rs, crates/deck-mix/src/tests.rs, crates/deck-core/src/mix/tests.rs, crates/deck-cli/src/cmds.rs, crates/deck-cli/src/main.rs, README.md):
+
+1. apply placement: no text search any more. apply() rebuilds the review plan (plan_inner, provider checks off), validate() requires the same post-transform hash, config/assets, transform manifest (id and edit count), unique canonical ids, non-empty expected text at each patch's span, finite objective_delta. With a transform subset, each patch span is unmapped through the full transforms (unmap_through) and mapped forward through the ones that ran (map_through); it is applied only if the expected text is exactly there, else skipped as stale.
+2. Exactly the accepted rules run: preset.transforms.only is always set from accepted rule ids unless every listed rule was accepted (then the validated full plan is reused). An empty acceptance runs none.
+3. Repairs: transform_patches() drops the synthetic "repair" rule and merges a rule's logs; repairs run with whichever lexical rules run.
+4. Accepted rules whose edit count differs from the reviewed count give a warning.
+5. stdio mix refuses base_url.
+6. prices_inferred (serde skip) on ProviderConfig: with_defaults re-derives list prices when the model changes, clears them for non-Anthropic providers; CLI --price-in/--price-out clear the flag.
+7. Input reservation now at least bytes/2 + 64 tokens; runs that end over max_cost warn.
+8. Scoring parity: Plan::score_spliced maps samples in replaced ranges back onto their old span (piecewise linear, exact shift elsewhere) and scores with distance-based edit cost; used by both patches_for and apply.
+9. Usage: CallLog.billed; Plan::actual_usage shared by one-shot and review; cached tokens excluded; unpriced billed calls make cost unknown.
+10. Provider::peek: Cached serves hits before any budget check; call() peeks first.
+11. One-shot repair: a repair replaces the pool entry only if it passed; `repaired` set tracks provenance; reasons cleared on repair success.
+12. Judge coverage: report.judge counts read/refused/unread kept islands; dry run says "planned"; judge failures are not duplicated as "batch N" warnings (round 3 skipped); a stop is reported once while cached verdicts are still served.
+13. Profiles embedded in patch sets are trimmed to the target signals; plan_inner rejects non-finite or out-of-range profile figures.
+14. Review --out may not be the input file or the --report file.
+15. Review records not-sent/failed/malformed candidates in rejected; round() distinguishes "failed" from "not_sent".
+16. oneshot_with forces mode Oneshot; dry-run one-shot notes the repair round's extra calls; review_summary newline and empty-issue fixes; apply listed among stdio ops.
+17. Not changed, documented in README: review keeps hard negation/attribution checks by default (deliberate departure from spec 8.6, switchable).
+
+New tests: apply_never_moves_a_patch_onto_a_lookalike_passage, automatic_repairs_ride_with_their_rule, a_tampered_patch_set_is_refused, cached_replies_are_served_after_the_cap (deck-mix); profile_figures_out_of_range_are_refused and extended a_partly_priced_run_has_an_unknown_total (deck-core); price test in preset.rs.
+
+Write your answer as markdown.

@@ -3,7 +3,7 @@
 //! parsing and the score gate. The network calls live in the `deck-mix` crate.
 
 use crate::analysis::Report;
-use crate::preset::{parse_at, At, MixOptions, Preset, Scope, TargetKind};
+use crate::preset::{parse_at, At, MixOptions, Mode, Preset, Scope, TargetKind};
 use crate::profile::{self, median_mad, Profile, MAD_SCALE};
 use crate::stats::round;
 use crate::text::{self, Doc, QuoteRole, Stream, SPEECH_VERBS};
@@ -742,7 +742,26 @@ fn map_through(pos: usize, transforms: &TransformOutput) -> usize {
 
 /// As [`plan`], with the profiles that profile targets name (by name), loaded by the caller.
 pub fn plan_with(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset, profiles: &BTreeMap<String, Profile>) -> Result<Plan, String> {
-    preset.validate(true)?;
+    plan_inner(src, lex, cfg, preset, profiles, true)
+}
+
+/// The plan, checking the provider settings only when a model will be called (`llm`).
+pub(crate) fn plan_inner(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset, profiles: &BTreeMap<String, Profile>, llm: bool) -> Result<Plan, String> {
+    preset.validate(llm)?;
+    // Profile statistics may come from another program (a patch set): only finite, in-range
+    // figures are scored.
+    for (name, p) in profiles {
+        for (sig, streams) in &p.signals {
+            for (st, x) in streams {
+                let finite = [x.median, x.mad, x.p05, x.p25, x.p50, x.p75, x.p95, x.mean, x.sd].iter().flatten().all(|v| v.is_finite() && v.abs() < 1e12);
+                let rate_ok = x.spike_rate.is_none_or(|r| (0.0..=1.0).contains(&r));
+                let ac_ok = x.ac1.is_none_or(|r| (-1.0..=1.0).contains(&r));
+                if !finite || !rate_ok || !ac_ok || x.chapter_medians.iter().any(|v| !v.is_finite()) {
+                    return Err(format!("profile '{name}': the statistics for {sig} ({st}) are out of range"));
+                }
+            }
+        }
+    }
     let mut cfg = cfg.clone();
     cfg.include_samples = true;
     cfg.signals = Vec::new();
@@ -1449,7 +1468,8 @@ pub struct IslandFate {
     pub island: usize,
     pub paras: [usize; 2],
     pub words: usize,
-    /// kept, reverted, not_sent, repaired
+    /// kept, reverted, repaired, not_sent (stopped by a cap first), failed (sent, no usable
+    /// reply), or planned (a dry run)
     pub fate: String,
     pub reasons: Vec<String>,
     pub warnings: Vec<String>,
@@ -1599,12 +1619,25 @@ impl Plan {
         let total = self.post.chars().count().max(1) as f64;
         let mut cost = 0.0;
         for (ii, rw) in chosen {
-            let isl = &self.islands[*ii];
-            let old: Vec<&str> = (isl.paras[0]..=isl.paras[1]).map(|pi| self.para_text(pi)).collect();
-            let new: Vec<&str> = (isl.paras[0]..=isl.paras[1]).map(|pi| rw.get(&pi).map(String::as_str).unwrap_or(self.para_text(pi))).collect();
-            cost += distance(&old.join("\n\n"), &new.join("\n\n"));
+            let (old, new) = self.island_texts(*ii, rw);
+            cost += distance(&old, &new);
         }
         cost / total
+    }
+
+    /// An island's text before and after a rewrite, each with the island's own text between
+    /// paragraphs (so the gate, review and apply measure an edit the same way).
+    pub(crate) fn island_texts(&self, ii: usize, rw: &Rewrite) -> (String, String) {
+        let isl = &self.islands[ii];
+        let (a, b) = (self.doc.paragraphs[isl.paras[0]].span.0, self.doc.paragraphs[isl.paras[1]].span.1);
+        let mut new = String::new();
+        for pi in isl.paras[0]..=isl.paras[1] {
+            new.push_str(rw.get(&pi).map(String::as_str).unwrap_or(self.para_text(pi)));
+            if pi < isl.paras[1] {
+                new.push_str(&self.post[self.doc.paragraphs[pi].span.1..self.doc.paragraphs[pi + 1].span.0]);
+            }
+        }
+        (self.post[a..b].to_string(), new)
     }
 
     fn objective_of(&self, report: &Report, chosen: &BTreeMap<usize, Rewrite>) -> Objective {
@@ -2086,6 +2119,8 @@ pub struct CallLog {
     pub round: u8,
     pub ok: bool,
     pub cached: bool,
+    /// The provider charged for it (or may have: a failure whose billing is unknown).
+    pub billed: bool,
     pub in_tokens: usize,
     pub out_tokens: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2141,7 +2176,7 @@ pub struct MixReport {
     pub actual: Usage,
     pub unmet: Vec<String>,
     pub warnings: Vec<String>,
-    pub judge: &'static str,
+    pub judge: String,
     /// Analysis summaries (signal → stream → location) at the three stages.
     pub signals: BTreeMap<&'static str, BTreeMap<String, BTreeMap<String, Option<f64>>>>,
 }
@@ -2166,11 +2201,31 @@ impl Plan {
     pub fn estimate(&self) -> Usage {
         let mut u = Usage::default();
         let (none, no_reasons) = (BTreeMap::new(), BTreeMap::new());
+        let m = &self.preset.mix;
+        let review = m.mode == crate::preset::Mode::Review;
+        // Review mode: one call per candidate per batch.
+        let per_batch = if review { m.candidates } else { 1 };
         for b in &self.batches {
-            let p = self.render(b.id, &none, &no_reasons);
-            u.calls += 1;
-            u.in_tokens += p.est_in_tokens;
-            u.out_tokens += p.est_out_tokens;
+            for k in 0..per_batch {
+                let p = if review { self.render_candidate(b, k) } else { self.render(b.id, &none, &no_reasons) };
+                u.calls += 1;
+                u.in_tokens += p.est_in_tokens;
+                u.out_tokens += p.est_out_tokens;
+            }
+        }
+        // The judge reads each island's original and revision: in review mode its best
+        // judge_top candidates, in one-shot each kept island.
+        if m.judge_on() {
+            let reads = if review { m.judge_top.min(m.candidates) } else { 1 };
+            for b in &self.batches {
+                for &ii in &b.islands {
+                    let isl = &self.islands[ii];
+                    let text: usize = (isl.paras[0]..=isl.paras[1]).map(|pi| est_tokens(self.para_text(pi))).sum();
+                    u.calls += reads;
+                    u.in_tokens += reads * (2 * text + 300);
+                    u.out_tokens += reads * 200;
+                }
+            }
         }
         u.cost = self.price(u.in_tokens, u.out_tokens);
         u
@@ -2190,39 +2245,40 @@ impl Plan {
         }
     }
 
-    /// Assemble the final report for a finished (or dry) run. `accepted` is what the gate kept;
-    /// the final objective uses the same edit cost as the gate.
-    pub fn report(&self, lex: &Lexicon, accepted: &BTreeMap<usize, Rewrite>, fates: Vec<IslandFate>, calls: Vec<CallLog>, dry_run: bool) -> MixReport {
-        let (final_text, spans) = self.assemble(accepted);
-        let final_report = self.framed(&self.analyze_text(&final_text, lex), accepted);
+    /// What the calls used and cost. Billed calls only (failures count when they were, or may
+    /// have been, billed); cached replies are counted apart and their tokens left out. Each
+    /// billed call is priced by the provider's reported cost, else by the preset's prices; if
+    /// any can be priced neither way, the total is unknown: a partial sum must never pass for the
+    /// whole.
+    pub fn actual_usage(&self, calls: &[CallLog]) -> Usage {
         let mut actual = Usage::default();
-        // Failed calls count too when they were (or may have been) billed.
-        for c in &calls {
+        let mut total = Some(0.0);
+        for c in calls {
             if c.cached {
                 actual.cached += 1;
                 continue;
             }
-            if c.ok || c.cost.is_some() || c.in_tokens + c.out_tokens > 0 {
-                actual.calls += 1;
-            }
-            actual.in_tokens += c.in_tokens;
-            actual.out_tokens += c.out_tokens;
-        }
-        // Each uncached call is priced by the provider's reported cost, else by the preset's
-        // prices. If any billed call can be priced neither way, the total is unknown: a partial
-        // sum must never pass for the whole.
-        let mut total = Some(0.0);
-        for c in calls.iter().filter(|c| !c.cached) {
-            let billed = c.ok || c.cost.is_some() || c.in_tokens + c.out_tokens > 0;
-            if !billed {
+            if !c.billed {
                 continue;
             }
+            actual.calls += 1;
+            actual.in_tokens += c.in_tokens;
+            actual.out_tokens += c.out_tokens;
             total = match (total, c.cost.or_else(|| self.price(c.in_tokens, c.out_tokens))) {
                 (Some(t), Some(x)) => Some(t + x),
                 _ => None,
             };
         }
         actual.cost = total.map(round);
+        actual
+    }
+
+    /// Assemble the final report for a finished (or dry) run. `accepted` is what the gate kept;
+    /// the final objective uses the same edit cost as the gate.
+    pub fn report(&self, lex: &Lexicon, accepted: &BTreeMap<usize, Rewrite>, fates: Vec<IslandFate>, calls: Vec<CallLog>, dry_run: bool) -> MixReport {
+        let (final_text, spans) = self.assemble(accepted);
+        let final_report = self.framed(&self.analyze_text(&final_text, lex), accepted);
+        let actual = self.actual_usage(&calls);
         let targets: Vec<TargetReport> = self
             .targets
             .iter()
@@ -2273,10 +2329,14 @@ impl Plan {
         signals.insert("post_transform", locations(&self.report_post));
         signals.insert("final", locations(&final_report));
         let mut warnings = self.warnings.clone();
-        for c in &calls {
+        // (Judge calls, round 3, report their own failures.)
+        for c in calls.iter().filter(|c| c.round != 3) {
             if let Some(e) = &c.error {
                 warnings.push(format!("batch {}: {e}", c.batch));
             }
+        }
+        if dry_run && self.preset.mix.mode == Mode::Oneshot && self.preset.mix.repair == 1 && !self.batches.is_empty() {
+            warnings.push(format!("the estimate is for the first round; a repair round can add up to {} more call(s)", self.batches.len()));
         }
         MixReport {
             schema: MIX_SCHEMA,
@@ -2300,11 +2360,17 @@ impl Plan {
             actual,
             unmet,
             warnings,
-            judge: "off: meaning preservation rests on the hard checks and the score gate",
+            judge: if self.preset.mix.judge_on() {
+                if dry_run { "on (planned): kept islands will be read by the meaning judge".into() } else { "on".into() }
+            } else {
+                "off: meaning preservation rests on the hard checks and the score gate".into()
+            },
             signals,
         }
     }
 }
+
+pub mod review;
 
 #[cfg(test)]
 mod tests;

@@ -298,11 +298,19 @@ fn every_island_has_a_span_even_when_not_sent() {
 #[test]
 fn a_partly_priced_run_has_an_unknown_total() {
     let p = plan_for(1.0); // the test preset has no prices
-    let call = |cost: Option<f64>| CallLog { batch: 0, round: 0, ok: true, cached: false, in_tokens: 100, out_tokens: 50, cost, error: None, reply_problems: BTreeMap::new() };
+    let call = |cost: Option<f64>| CallLog { batch: 0, round: 0, ok: true, cached: false, billed: true, in_tokens: 100, out_tokens: 50, cost, error: None, reply_problems: BTreeMap::new() };
     let both = p.report(&mini(), &BTreeMap::new(), Vec::new(), vec![call(Some(0.01)), call(Some(0.02))], false);
     assert_eq!(both.actual.cost, Some(0.03));
     let partial = p.report(&mini(), &BTreeMap::new(), Vec::new(), vec![call(Some(0.01)), call(None)], false);
     assert_eq!(partial.actual.cost, None, "an unpriced billed call makes the total unknown");
+    // A billed failure (a truncated reply, no prices) counts as a call and makes the cost unknown;
+    // a cached reply's tokens are not billed usage.
+    let failed = CallLog { ok: false, error: Some("truncated".into()), cost: None, ..call(None) };
+    let cached = CallLog { cached: true, billed: false, ..call(None) };
+    let u = p.actual_usage(&[failed, cached]);
+    assert_eq!((u.calls, u.cached, u.in_tokens, u.cost), (1, 1, 100, None));
+    let unsent = CallLog { ok: false, billed: false, in_tokens: 0, out_tokens: 0, error: Some("max_calls reached".into()), ..call(None) };
+    assert_eq!(p.actual_usage(&[unsent]).calls, 0);
 }
 
 /// A profile of long-sentenced prose, built with the default configuration.
@@ -646,4 +654,30 @@ fn splitting_a_line_of_dialogue_from_its_tag_is_checked() {
     let mut fate = IslandFate::default();
     p.hard_checks(&mini(), 0, "\"Stop,\" he said. The rain fell on the road and the wind rose over the hill.", &mut fate);
     assert!(fate.reasons.is_empty(), "{fate:?}");
+}
+
+#[test]
+fn profile_figures_out_of_range_are_refused() {
+    let lex = mini();
+    let mut prof = long_profile();
+    for streams in prof.signals.values_mut() {
+        for st in streams.values_mut() {
+            st.spike_rate = Some(1e200);
+        }
+    }
+    let profiles: BTreeMap<String, Profile> = [("long".to_string(), prof)].into();
+    let e = plan_with(CHAPTER, &lex, &Config::default(), &profile_preset(), &profiles).err().expect("refused");
+    assert!(e.contains("out of range"), "{e}");
+}
+
+#[test]
+fn a_patch_set_embeds_only_scoring_figures() {
+    let lex = mini();
+    let profiles: BTreeMap<String, Profile> = [("long".to_string(), long_profile())].into();
+    let p = plan_with(CHAPTER, &lex, &Config::default(), &profile_preset(), &profiles).unwrap();
+    let set = p.patch_set(&profiles, Vec::new(), Vec::new(), Vec::new());
+    let snap = &set.profiles["long"];
+    assert!(snap.chapters.is_empty() && snap.correlations.is_empty());
+    assert_eq!(snap.signals.keys().collect::<Vec<_>>(), vec!["sentence.length"]);
+    assert!(snap.signals.values().flat_map(|s| s.values()).all(|st| st.chapter_medians.is_empty()));
 }

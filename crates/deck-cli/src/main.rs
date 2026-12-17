@@ -16,7 +16,7 @@ use std::time::Instant;
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
-    /// Serve JSON requests on standard input, one per line (ops: ping, analyze, transform, mix).
+    /// Serve JSON requests on standard input, one per line (ops: ping, analyze, transform, mix, apply, signals, rules, profiles, compare, keys).
     #[arg(long)]
     stdio: bool,
     /// --stdio: configuration file (TOML).
@@ -154,6 +154,8 @@ enum Cmd {
     Suggest(cmds::SuggestArgs),
     /// Mix a chapter: transforms, then a one-shot model rewrite of the passages that need it.
     Mix(cmds::MixArgs),
+    /// Apply accepted patches from a review-mode patch set to the chapter.
+    Apply(cmds::ApplyArgs),
     /// Manage the model-reply cache.
     #[command(subcommand)]
     Cache(cmds::CacheCmd),
@@ -268,6 +270,7 @@ fn run() -> Result<()> {
         Cmd::Correlate(a) => cmds::correlate_cmd(a),
         Cmd::Suggest(a) => cmds::suggest_cmd(a, &cli.lex),
         Cmd::Mix(a) => cmds::mix_cmd(a, &cli.lex),
+        Cmd::Apply(a) => cmds::apply_cmd(a, &cli.lex),
         Cmd::Cache(c) => cmds::cache_cmd(c),
         Cmd::Keys(c) => cmds::keys_cmd(c),
         Cmd::Signals { json } => {
@@ -445,6 +448,12 @@ fn build_config(a: &AnalyzeArgs) -> Result<Config> {
 }
 
 fn analyze(a: AnalyzeArgs, lexargs: &LexArgs) -> Result<()> {
+    // The analysis never goes over the chapter or the configuration.
+    {
+        let cfg_file = cmds::config_path(a.config.as_deref());
+        let inputs: Vec<&Path> = std::iter::once(Path::new(&a.input)).filter(|p| p.as_os_str() != "-").chain(cfg_file.as_deref()).collect();
+        cmds::check_paths(&inputs, a.out.as_deref(), None, false)?;
+    }
     let t0 = Instant::now();
     let cfg = build_config(&a)?;
     let lex = lexargs.load()?;
@@ -467,7 +476,7 @@ fn analyze(a: AnalyzeArgs, lexargs: &LexArgs) -> Result<()> {
         Format::Table => to_table(&report),
     };
     match &a.out {
-        Some(p) => std::fs::write(p, text).with_context(|| format!("writing {}", p.display()))?,
+        Some(p) => cmds::write_out(Some(p), &text)?,
         None => {
             let mut out = std::io::stdout().lock();
             out.write_all(text.as_bytes())?;

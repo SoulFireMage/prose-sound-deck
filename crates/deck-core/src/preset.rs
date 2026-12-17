@@ -84,8 +84,14 @@ pub struct MixOptions {
     pub scope: Scope,
     /// One more batched call for reverted islands (0 or 1).
     pub repair: u8,
-    /// LLM judge (off by default in one-shot; P3).
-    pub judge: bool,
+    /// LLM judge of meaning (agency, facts, chronology, implication, viewpoint, voice). Unset: on
+    /// in review mode, off in one-shot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judge: Option<bool>,
+    /// Review mode: candidate rewrites per island (1–6), each with a different approach.
+    pub candidates: usize,
+    /// Review mode: how many of each island's best candidates the judge reads.
+    pub judge_top: usize,
     /// Spend only on the n worst islands (0 = all).
     pub max_islands: usize,
     /// Stop before more than this many calls (0 = no cap).
@@ -120,13 +126,22 @@ pub struct MixOptions {
     pub envelope_weight: f64,
 }
 
+impl MixOptions {
+    /// Whether the judge runs: as set, or by default only in review mode.
+    pub fn judge_on(&self) -> bool {
+        self.judge.unwrap_or(self.mode == Mode::Review)
+    }
+}
+
 impl Default for MixOptions {
     fn default() -> Self {
         MixOptions {
             mode: Mode::Oneshot,
             scope: Scope::Flagged,
             repair: 0,
-            judge: false,
+            judge: None,
+            candidates: 4,
+            judge_top: 2,
             max_islands: 0,
             max_calls: 0,
             max_cost: None,
@@ -183,6 +198,12 @@ pub struct ProviderConfig {
     /// Cache prompts and replies by hash.
     pub cache: bool,
     pub timeout_secs: u64,
+    /// Each price was filled in from the list for the model (not given): when the model changes
+    /// it is looked up again. Saved with the preset, so a reloaded one still knows.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub price_in_inferred: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub price_out_inferred: bool,
 }
 
 impl Default for ProviderConfig {
@@ -199,6 +220,8 @@ impl Default for ProviderConfig {
             effort: None,
             cache: true,
             timeout_secs: 180,
+            price_in_inferred: false,
+            price_out_inferred: false,
         }
     }
 }
@@ -269,11 +292,30 @@ impl Preset {
             if p.model.is_empty() {
                 p.model = "claude-opus-5-5".into();
             }
+            // Filled from the list when none are given; each price that came from the list is
+            // looked up again (for this model), and a given one is left alone.
             if p.price_in_per_mtok.is_none() && p.price_out_per_mtok.is_none() {
-                if let Some((i, o)) = anthropic_list_price(&p.model) {
-                    p.price_in_per_mtok = Some(i);
-                    p.price_out_per_mtok = Some(o);
-                }
+                p.price_in_inferred = true;
+                p.price_out_inferred = true;
+            }
+            let list = anthropic_list_price(&p.model);
+            if p.price_in_inferred {
+                p.price_in_per_mtok = list.map(|(i, _)| i);
+                p.price_in_inferred = list.is_some();
+            }
+            if p.price_out_inferred {
+                p.price_out_per_mtok = list.map(|(_, o)| o);
+                p.price_out_inferred = list.is_some();
+            }
+        } else {
+            // Anthropic's list prices mean nothing for another provider.
+            if p.price_in_inferred {
+                p.price_in_per_mtok = None;
+                p.price_in_inferred = false;
+            }
+            if p.price_out_inferred {
+                p.price_out_per_mtok = None;
+                p.price_out_inferred = false;
             }
         }
         self
@@ -338,11 +380,11 @@ impl Preset {
             }
         }
         let m = &self.mix;
-        if m.mode == Mode::Review {
-            problems.push("mode = \"review\" arrives in phase P3; use oneshot".into());
+        if !(1..=6).contains(&m.candidates) {
+            problems.push("candidates must be 1 to 6".into());
         }
-        if m.judge {
-            problems.push("judge = true arrives with review mode (P3)".into());
+        if m.judge_top == 0 {
+            problems.push("judge_top must be at least 1".into());
         }
         if m.repair > 1 {
             problems.push("repair must be 0 or 1".into());
@@ -494,8 +536,33 @@ model = "some/model"
         assert!(p.validate(true).unwrap_err().contains("profile = "));
         let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\nkind = \"curve\"\npoints = [{ at = \"middle\", delta = 1 }]\n[provider]\nmodel = \"m\"").unwrap();
         assert!(p.validate(true).unwrap_err().contains("middle"));
+        // Prices filled from the list follow the model; given prices stay.
+        let mut p = Preset::from_toml("[provider]\nname = \"anthropic\"\nmodel = \"claude-haiku-5-5\"").unwrap();
+        let haiku = p.provider.price_in_per_mtok;
+        p.provider.model = "claude-opus-5-5".into();
+        let p = p.with_defaults();
+        assert!(p.provider.price_in_per_mtok > haiku);
+        // Inferred prices survive a save and reload as inferred.
+        let saved = serde_json::to_string(&Preset::from_toml("[provider]\nname = \"anthropic\"\nmodel = \"claude-haiku-5-5\"").unwrap()).unwrap();
+        let mut back = Preset::from_json(&saved).unwrap();
+        back.provider.model = "claude-opus-5-5".into();
+        assert_eq!(back.with_defaults().provider.price_out_per_mtok, Some(20.0));
+        // One price given, the other inferred: after a save and reload and a model change, the
+        // inferred one follows the model and the given one stays.
+        let mut one = Preset::from_toml("[provider]\nname = \"anthropic\"\nmodel = \"claude-haiku-5-5\"").unwrap();
+        one.provider.price_in_per_mtok = Some(7.0);
+        one.provider.price_in_inferred = false;
+        let mut back = Preset::from_json(&serde_json::to_string(&one).unwrap()).unwrap();
+        back.provider.model = "claude-opus-5-5".into();
+        let b = back.with_defaults().provider;
+        assert_eq!((b.price_in_per_mtok, b.price_out_per_mtok), (Some(7.0), Some(20.0)));
+        let mut p = Preset::from_toml("[provider]\nname = \"anthropic\"\nmodel = \"claude-haiku-5-5\"\nprice_in_per_mtok = 9\nprice_out_per_mtok = 9").unwrap();
+        p.provider.model = "claude-opus-5-5".into();
+        assert_eq!(p.with_defaults().provider.price_in_per_mtok, Some(9.0));
         let p = Preset::from_toml("[mix]\nmode = \"review\"").unwrap();
-        assert!(p.validate(false).unwrap_err().contains("review"));
+        assert!(p.validate(false).is_ok() && p.mix.judge_on());
+        let p = Preset::from_toml("[mix]\ncandidates = 9").unwrap();
+        assert!(p.validate(false).unwrap_err().contains("candidates"));
         let p = Preset::from_toml("[[target]]\nsignal = \"page.para_words\"\nstream = \"narration\"\ndelta = 1\n[provider]\nmodel = \"m\"").unwrap();
         assert!(p.validate(true).unwrap_err().contains("narration"));
         let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\ndelta = -1\n[mix]\nmax_cost = 0.5\n[provider]\nmodel = \"m\"").unwrap();

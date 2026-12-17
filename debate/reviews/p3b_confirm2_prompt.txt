@@ -1,0 +1,9 @@
+Narrow confirmation for P3b of Prose Sound Deck (Rust workspace in this folder). READ-ONLY: run no commands at all (not even git), do not open anything under trials/ or assets/, and do not quote chapter text.
+
+Your last note (debate/reviews/p3b_confirm_astra.md) held the commit for implicit inputs. Changes in crates/deck-cli/src/cmds.rs and crates/deck-cli/src/main.rs:
+- config_path() resolves the configuration actually read (named, else ./deck.toml if present); mix, apply, transform and analyze pass it to check_paths before loading anything.
+- mix_cmd, once the preset is built and before any call or write, also checks the preset's own replay_file and every profile it names (profile_path(), the same resolution load_profile uses).
+- main.rs analyze now checks its input and configuration and writes through cmds::write_out (temp file + rename).
+- README wording on reservations no longer says "the most it could cost"; the mixed-price test uses 7.0 as the given input price.
+
+Confirm these close your remaining blocker, note anything new, and say plainly whether the commit can go ahead. Keep it short. Markdown.

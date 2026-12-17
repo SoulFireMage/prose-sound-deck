@@ -1,0 +1,17 @@
+Second re-check of P3b for Prose Sound Deck (Rust workspace in this folder). READ-ONLY: run no commands at all (not even git), do not open anything under trials/ or assets/, and do not quote chapter text. Read code with your file tools only.
+
+Both re-checks are in debate/reviews/p3b_recheck_astra.md and debate/reviews/p3b_recheck_neon.md. Every remaining point in both was addressed as follows. Verify each in the code; say whether it is correct and complete, and report anything new. Rank remaining problems by severity and say plainly whether any are serious enough to block a commit.
+
+1. Paths (crates/deck-cli/src/cmds.rs): same_file() resolves an existing parent folder for new files and compares case-insensitively on Windows; check_paths() refuses --report on any input (all modes and apply), --out on --report, and --out on the input unless the output may replace it (one-shot text; apply's text may replace the chapter but never the patch file). Checks run before any work. write_out uses a fresh exclusively-created temp name and removes it on failure.
+2. validate() compares (id, rule, edits) tuples with the rebuilt manifest; apply selects rules from the rebuilt manifest (full.transform_patches()).
+3. Prices: build_preset resolves with_defaults() for the chosen provider/model before applying --price-in/--price-out; prices_inferred is now serialized (skipped when false).
+4. Patches carry para_lens (per-paragraph replacement lengths, serde default). validate() binds each patch to its island (island exists, paras and span equal the rebuilt island), checks para_lens against the island's own separators and replacement length, bounds objective_delta (|x| <= 1e6) and their sum. In apply, a mapped span must also run whole paragraphs with the same paragraph count (Plan::para_ranges) or the patch is skipped as stale.
+5. Scoring: score_spliced now maps per paragraph (as Plan::framed does) and returns (objective, framed report); patches_for and apply both use it; apply's target before/after/met come from that framed report.
+6. Transform interaction: rule_edits() compares each accepted rule's edits as (original position, before, after) between the full and subset runs.
+7. One-shot repair runs even after a stop (call() serves cached replies, sends nothing new); a repair enters the pool if it was kept or passes the gate alone, with provenance in `repaired`.
+8. Embedded profile snapshots drop chapter_medians.
+9. Overrun warnings compare unrounded budget.spent with the cap, cause-neutral wording; judge_one never warns for an unsent call (the stop is reported once at the end); unread-verdict wording covers failed, unsent and unreadable; review dry-run actual is Some(0.0) like one-shot; IslandFate.fate doc lists failed and planned; README wording on caps and placement updated.
+
+New tests: deck-mix a_tampered_patch_set_is_refused (rule swap, island binding, para_lens, huge score), deck-core a_patch_set_embeds_only_scoring_figures, deck-cli outputs_never_land_on_inputs_or_each_other, preset price round trip.
+
+Write your answer as markdown.

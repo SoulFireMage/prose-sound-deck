@@ -910,7 +910,7 @@ public partial class MainWindow : Window
                 Fill = fate switch
                 {
                     "kept" or "repaired" => (Brush)FindResource("KeptBrush"),
-                    "reverted" or "not_sent" => new SolidColorBrush(Color.FromRgb(0xF6, 0xE3, 0xDC)),
+                    "reverted" or "not_sent" or "failed" => new SolidColorBrush(Color.FromRgb(0xF6, 0xE3, 0xDC)),
                     _ => new SolidColorBrush(Color.FromRgb(0xEE, 0xEC, 0xE7)),
                 },
                 // An estimate's spans index the transformed text, not the text on screen.

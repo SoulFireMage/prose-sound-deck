@@ -16,8 +16,13 @@ use std::path::{Path, PathBuf};
 // ---------------------------------------------------------------------------------------------
 
 /// The analysis configuration: --config, else ./deck.toml if present, else defaults.
+/// The configuration file that will be read: the one named, else ./deck.toml if it exists.
+pub fn config_path(path: Option<&Path>) -> Option<PathBuf> {
+    path.map(Path::to_path_buf).or_else(|| Some(PathBuf::from("deck.toml")).filter(|p| p.is_file()))
+}
+
 pub fn load_config(path: Option<&Path>) -> Result<Config> {
-    let file = path.map(Path::to_path_buf).or_else(|| Some(PathBuf::from("deck.toml")).filter(|p| p.is_file()));
+    let file = config_path(path);
     let cfg = match file {
         Some(f) => toml::from_str(&read(&f)?).with_context(|| format!("parsing {}", f.display()))?,
         None => Config::default(),
@@ -37,14 +42,78 @@ pub fn load_preset(path: &Path) -> Result<Preset> {
     p.map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
 }
 
-fn write_out(path: Option<&Path>, text: &str) -> Result<()> {
+/// The same file, whether or not it exists yet: an existing parent folder is resolved, so a
+/// relative and an absolute name for one new file are the same.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let resolve = |p: &Path| -> PathBuf {
+        if let Ok(c) = std::fs::canonicalize(p) {
+            return c;
+        }
+        let parent = match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        match (std::fs::canonicalize(&parent), p.file_name()) {
+            (Ok(d), Some(n)) => d.join(n),
+            _ => p.to_path_buf(),
+        }
+    };
+    let (x, y) = (resolve(a), resolve(b));
+    // Windows file names are case-insensitive.
+    if cfg!(windows) {
+        x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()
+    } else {
+        x == y
+    }
+}
+
+/// Refuse, before any work or spending, outputs that would land on an input or on each other.
+/// `may_replace_input`: the main output may replace the input (one-shot's in-place mode).
+pub(crate) fn check_paths(inputs: &[&Path], out: Option<&Path>, report: Option<&Path>, may_replace_input: bool) -> Result<()> {
+    if let (Some(o), Some(r)) = (out, report) {
+        if same_file(o, r) {
+            bail!("--out and --report must be different files");
+        }
+    }
+    for i in inputs {
+        if report.is_some_and(|r| same_file(r, i)) {
+            bail!("--report must not be {} (an input)", i.display());
+        }
+        if !may_replace_input && out.is_some_and(|o| same_file(o, i)) {
+            bail!("--out must not be {} (an input)", i.display());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn write_out(path: Option<&Path>, text: &str) -> Result<()> {
     match path {
         Some(p) => {
             // Write beside the target and rename, so an interrupted run never leaves a
             // half-written file (the output may be the input file itself).
-            let tmp = p.with_file_name(format!(".{}.deck-tmp", p.file_name().and_then(|n| n.to_str()).unwrap_or("out")));
-            std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-            std::fs::rename(&tmp, p).with_context(|| format!("replacing {}", p.display()))
+            // The temporary name is fresh (never an existing file), and created exclusively.
+            let base = p.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+            let mut n = 0u32;
+            let (tmp, mut f) = loop {
+                let tmp = p.with_file_name(format!(".{base}.{}.{n}.deck-tmp", std::process::id()));
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+                    Ok(f) => break (tmp, f),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+                    Err(e) => return Err(e).with_context(|| format!("creating a temporary file beside {}", p.display())),
+                }
+            };
+            let written = f.write_all(text.as_bytes()).and_then(|_| f.sync_all());
+            drop(f);
+            if let Err(e) = written {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e).with_context(|| format!("writing {}", tmp.display()));
+            }
+            // Replacing the name (never writing through it): a hard or symbolic link to another
+            // file is replaced, and that file is left alone.
+            std::fs::rename(&tmp, p).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                anyhow::Error::new(e).context(format!("replacing {}", p.display()))
+            })
         }
         None => {
             let mut out = std::io::stdout().lock();
@@ -70,9 +139,14 @@ fn profiles_dir() -> Result<PathBuf> {
 }
 
 /// A profile by stored name, or by path to a .json file.
-fn load_profile(name: &str) -> Result<Profile> {
+/// Where a profile named in a preset is read from: a path, or a stored name.
+fn profile_path(name: &str) -> Result<PathBuf> {
     let p = Path::new(name);
-    let path = if p.extension().is_some_and(|e| e == "json") || p.components().count() > 1 { p.to_path_buf() } else { profiles_dir()?.join(format!("{name}.json")) };
+    Ok(if p.extension().is_some_and(|e| e == "json") || p.components().count() > 1 { p.to_path_buf() } else { profiles_dir()?.join(format!("{name}.json")) })
+}
+
+fn load_profile(name: &str) -> Result<Profile> {
+    let path = profile_path(name)?;
     let text = read(&path).with_context(|| format!("profile '{name}' not found (deck profile list shows stored profiles)"))?;
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
@@ -162,6 +236,14 @@ pub fn transform_cmd(a: TransformArgs, lexargs: &LexArgs) -> Result<()> {
         }
         return Ok(());
     }
+    {
+        let cfg_file = config_path(a.config.as_deref());
+        let others: Vec<&Path> = a.preset.iter().chain(cfg_file.iter()).map(|p| p.as_path()).collect();
+        check_paths(&others, a.out.as_deref(), a.report.as_deref(), false)?;
+        if let Some(i) = a.input.as_deref().filter(|i| *i != "-") {
+            check_paths(&[Path::new(i)], a.out.as_deref(), a.report.as_deref(), true)?;
+        }
+    }
     let cfg = load_config(a.config.as_deref())?;
     let mut tc = match &a.preset {
         Some(p) => load_preset(p)?.transforms,
@@ -177,7 +259,7 @@ pub fn transform_cmd(a: TransformArgs, lexargs: &LexArgs) -> Result<()> {
     let out = transform::run(&src, &lex, &tc, cfg.quote_style).map_err(anyhow::Error::msg)?;
     write_out(a.out.as_deref(), &out.text)?;
     if let Some(r) = &a.report {
-        std::fs::write(r, pretty(&out)?).with_context(|| format!("writing {}", r.display()))?;
+        write_out(Some(r), &pretty(&out)?)?;
     }
     eprint!("deck: {} edits\n{}", out.edits(), transform_summary(&out));
     Ok(())
@@ -240,7 +322,7 @@ pub fn profile_cmd(c: ProfileCmd, lexargs: &LexArgs) -> Result<()> {
                     dir.join(format!("{name}.json"))
                 }
             };
-            std::fs::write(&path, pretty(&p)?).with_context(|| format!("writing {}", path.display()))?;
+            write_out(Some(&path), &pretty(&p)?)?;
             let words: usize = p.chapters.iter().map(|c| c.words).sum();
             eprintln!("deck: profile '{name}' from {} chapters ({words} words) written to {}", p.chapters.len(), path.display());
             Ok(())
@@ -528,15 +610,27 @@ pub struct MixArgs {
     /// Send at most this many islands, the worst first (0 = no limit; overrides the preset).
     #[arg(long)]
     max_islands: Option<usize>,
-    /// Run mode. P1 has oneshot; review mode arrives in P3.
-    #[arg(long, value_enum, default_value = "oneshot")]
-    mode: MixMode,
+    /// Run mode: oneshot writes the mixed text; review writes a patch set (JSON) of candidate
+    /// rewrites to accept one by one with `deck apply` (overrides the preset; default oneshot).
+    #[arg(long, value_enum)]
+    mode: Option<MixMode>,
+    /// Review mode: candidate rewrites per island, 1 to 6 (overrides the preset).
+    #[arg(long, value_parser = clap::value_parser!(usize))]
+    candidates: Option<usize>,
+    /// Have the meaning judge read the rewrites (default: on in review mode, off in one-shot).
+    #[arg(long, overrides_with = "no_judge")]
+    judge: bool,
+    /// Do not run the meaning judge.
+    #[arg(long, overrides_with = "judge")]
+    no_judge: bool,
     /// Plan and estimate the cost only: no model calls.
     #[arg(long)]
     dry_run: bool,
     #[arg(long)]
     max_calls: Option<usize>,
-    /// Stop before spending more than this (needs prices in the preset or --price-in/--price-out).
+    /// Stop before spending more than this: each call first reserves its whole output allowance and a
+    /// generous estimate of its input (needs
+    /// prices in the preset or --price-in/--price-out). Firm in practice; a run that ends over says so.
     #[arg(long)]
     max_cost: Option<f64>,
     #[arg(long, value_enum)]
@@ -561,7 +655,7 @@ pub struct MixArgs {
     /// Do not read or write the reply cache.
     #[arg(long)]
     no_cache: bool,
-    /// Write the mixed text here instead of standard output.
+    /// Write the mixed text (review mode: the patch set) here instead of standard output.
     #[arg(long, short)]
     out: Option<PathBuf>,
     /// Write the mix report (JSON) here.
@@ -569,6 +663,98 @@ pub struct MixArgs {
     report: Option<PathBuf>,
     #[arg(long)]
     config: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub struct ApplyArgs {
+    /// The chapter the patches were made from, or - for standard input.
+    input: String,
+    /// The patch set from `deck mix --mode review`.
+    #[arg(long)]
+    patches: PathBuf,
+    /// Patches to apply, comma-separated: 3.1 (island 3's first candidate), T:typo.quotes (a
+    /// transform), T:* (every transform), * (every island's best candidate).
+    #[arg(long, value_delimiter = ',')]
+    accept: Vec<String>,
+    /// Write the text here instead of standard output.
+    #[arg(long, short)]
+    out: Option<PathBuf>,
+    /// Write the apply report (JSON) here.
+    #[arg(long)]
+    report: Option<PathBuf>,
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+pub fn apply_cmd(a: ApplyArgs, lexargs: &LexArgs) -> Result<()> {
+    {
+        // Before anything else. The text may replace the chapter (it is the chapter, changed);
+        // never the patch set or the configuration.
+        let cfg_file = config_path(a.config.as_deref());
+        let others: Vec<&Path> = std::iter::once(a.patches.as_path()).chain(cfg_file.as_deref()).collect();
+        check_paths(&others, a.out.as_deref(), a.report.as_deref(), false)?;
+        if a.input != "-" {
+            check_paths(&[Path::new(&a.input)], a.out.as_deref(), a.report.as_deref(), true)?;
+        }
+    }
+    let cfg = load_config(a.config.as_deref())?;
+    let lex = lexargs.load()?;
+    let src = read_input(&a.input)?;
+    let raw = std::fs::read_to_string(&a.patches).with_context(|| format!("reading {}", a.patches.display()))?;
+    let set: deck_core::mix::review::PatchSet = serde_json::from_str(&raw).with_context(|| format!("{} is not a patch set", a.patches.display()))?;
+    let out = deck_core::mix::review::apply(&src, &lex, &cfg, &set, &a.accept).map_err(anyhow::Error::msg)?;
+    write_out(a.out.as_deref(), &out.text)?;
+    if let Some(r) = &a.report {
+        write_out(Some(r), &pretty(&out.report)?)?;
+    }
+    let r = &out.report;
+    eprintln!("deck: applied {} patch(es) and {} transform(s); objective {:.3} → {:.3}", r.applied.len(), r.transforms.len(), r.objective_before, r.objective_after);
+    for (id, why) in &r.skipped {
+        eprintln!("  skipped {id}: {why}");
+    }
+    for t in &r.targets {
+        let f = |v: Option<f64>| v.map(|x| format!("{x:.3}")).unwrap_or_else(|| "-".into());
+        eprintln!("  {} ({}): {} → {} {}", t.signal, t.stream, f(t.before), f(t.after), if t.met { "met" } else { "not met" });
+    }
+    for w in &r.warnings {
+        eprintln!("  warning: {w}");
+    }
+    Ok(())
+}
+
+fn review_summary(r: &deck_mix::ReviewOutput) -> String {
+    let set = &r.patches;
+    let mut s = String::new();
+    let cost = |c: Option<f64>| c.map(|x| format!(", cost {x:.4}")).unwrap_or_default();
+    s.push_str(&format!("  transforms: {}\n", if set.transforms.is_empty() { "none".into() } else { set.transforms.iter().map(|t| format!("{} ({})", t.id, t.edits)).collect::<Vec<_>>().join(", ") }));
+    let mut islands: Vec<usize> = set.patches.iter().map(|p| p.island).collect();
+    islands.dedup();
+    for i in islands {
+        let ps: Vec<String> = set
+            .patches
+            .iter()
+            .filter(|p| p.island == i)
+            .map(|p| {
+                let j = match &p.judge {
+                    Some(v) if v.keeps_meaning => ", judge ok".to_string(),
+                    Some(v) if v.issues.is_empty() => ", judge: meaning changed".to_string(),
+                    Some(v) => format!(", judge: {}", v.issues.iter().map(|x| x.kind.clone()).collect::<Vec<_>>().join("/")),
+                    None => String::new(),
+                };
+                format!("{} {} {:+.3}{j}", p.id, p.approach, p.objective_delta)
+            })
+            .collect();
+        s.push_str(&format!("  island {i}: {}\n", ps.join("; ")));
+    }
+    s.push_str(&format!("  rejected candidates: {}\n", set.rejected.len()));
+    s.push_str(&format!("  estimate: {} calls, ~{} in / ~{} out tokens{}\n", r.estimate.calls, r.estimate.in_tokens, r.estimate.out_tokens, cost(r.estimate.cost)));
+    if !r.dry_run {
+        s.push_str(&format!("  actual: {} calls ({} cached), {} in / {} out tokens{}\n", r.actual.calls, r.actual.cached, r.actual.in_tokens, r.actual.out_tokens, cost(r.actual.cost)));
+    }
+    for w in &set.warnings {
+        s.push_str(&format!("  warning: {w}\n"));
+    }
+    s
 }
 
 fn build_preset(a: &MixArgs) -> Result<Preset> {
@@ -607,6 +793,20 @@ fn build_preset(a: &MixArgs) -> Result<Preset> {
     if let Some(r) = a.repair {
         p.mix.repair = r;
     }
+    if let Some(m) = a.mode {
+        p.mix.mode = match m {
+            MixMode::Oneshot => deck_core::preset::Mode::Oneshot,
+            MixMode::Review => deck_core::preset::Mode::Review,
+        };
+    }
+    if let Some(n) = a.candidates {
+        p.mix.candidates = n;
+    }
+    if a.judge {
+        p.mix.judge = Some(true);
+    } else if a.no_judge {
+        p.mix.judge = Some(false);
+    }
     if let Some(n) = a.max_islands {
         p.mix.max_islands = n;
     }
@@ -634,11 +834,16 @@ fn build_preset(a: &MixArgs) -> Result<Preset> {
         p.provider.name = ProviderKind::Replay;
         p.provider.replay_file = Some(r.to_string_lossy().to_string());
     }
+    // List prices for the provider and model now chosen first; then any price given here
+    // replaces its own one (the other keeps the new model's list price).
+    let mut p = p.with_defaults();
     if a.price_in.is_some() {
         p.provider.price_in_per_mtok = a.price_in;
+        p.provider.price_in_inferred = false;
     }
     if a.price_out.is_some() {
         p.provider.price_out_per_mtok = a.price_out;
+        p.provider.price_out_inferred = false;
     }
     if a.no_cache {
         p.provider.cache = false;
@@ -702,17 +907,49 @@ fn mix_summary(r: &deck_core::mix::MixReport) -> String {
 }
 
 pub fn mix_cmd(a: MixArgs, lexargs: &LexArgs) -> Result<()> {
+    {
+        // Before anything else: no output over the preset, configuration, curve or replay files,
+        // and none over each other. The chapter is checked once the mode is known.
+        let cfg_file = config_path(a.config.as_deref());
+        let others: Vec<&Path> = a.preset.iter().chain(cfg_file.iter()).chain(a.curve.iter()).chain(a.replay.iter()).map(|p| p.as_path()).collect();
+        check_paths(&others, a.out.as_deref(), a.report.as_deref(), false)?;
+    }
     let cfg = load_config(a.config.as_deref())?;
     let preset = build_preset(&a)?;
     let lex = lexargs.load()?;
     let src = read_input(&a.input)?;
     let profiles = load_profiles(&preset, false)?;
+    let review = preset.mix.mode == deck_core::preset::Mode::Review;
+    {
+        // Review's output is a patch set, not text: never over the chapter. The report never
+        // goes over the chapter, and the two outputs never over each other.
+        let inputs: Vec<&Path> = if a.input == "-" { Vec::new() } else { vec![Path::new(&a.input)] };
+        check_paths(&inputs, a.out.as_deref(), a.report.as_deref(), !review)?;
+        // The files the preset itself names: its replay file and its profiles.
+        let mut named: Vec<PathBuf> = preset.provider.replay_file.iter().map(PathBuf::from).collect();
+        for n in preset.profiles() {
+            named.push(profile_path(&n)?);
+        }
+        let named: Vec<&Path> = named.iter().map(|p| p.as_path()).collect();
+        check_paths(&named, a.out.as_deref(), a.report.as_deref(), false)?;
+    }
+    if review {
+        let out = deck_mix::review(&src, &lex, &cfg, &preset, &deck_mix::RunOptions { dry_run: a.dry_run, profiles }).map_err(anyhow::Error::msg)?;
+        if !a.dry_run {
+            write_out(a.out.as_deref(), &pretty(&out.patches)?)?;
+        }
+        if let Some(r) = &a.report {
+            write_out(Some(r), &pretty(&out)?)?;
+        }
+        eprint!("deck: {}\n{}", if a.dry_run { "review dry run (no calls made)" } else { "review finished; accept patches with deck apply" }, review_summary(&out));
+        return Ok(());
+    }
     let out = deck_mix::oneshot(&src, &lex, &cfg, &preset, &deck_mix::RunOptions { dry_run: a.dry_run, profiles }).map_err(anyhow::Error::msg)?;
     if !a.dry_run {
         write_out(a.out.as_deref(), &out.text)?;
     }
     if let Some(r) = &a.report {
-        std::fs::write(r, pretty(&out.report)?).with_context(|| format!("writing {}", r.display()))?;
+        write_out(Some(r), &pretty(&out.report)?)?;
     }
     eprint!("deck: {}\n{}", if a.dry_run { "dry run (no calls made)" } else { "mix finished" }, mix_summary(&out.report));
     Ok(())
@@ -764,6 +1001,7 @@ pub fn cache_cmd(c: CacheCmd) -> Result<()> {
 #[derive(Clone, Copy, ValueEnum)]
 pub enum MixMode {
     Oneshot,
+    Review,
 }
 
 #[derive(Subcommand)]
@@ -830,15 +1068,15 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
         }
         "mix" => {
             // Wrong types are errors, never silent defaults: a mistyped "dry_run" must not spend money.
-            let mode = match v.get("mode") {
-                None | Some(Value::Null) => "oneshot",
-                Some(Value::String(m)) => m.as_str(),
+            let mut preset = Preset::from_json(&v.get("preset").cloned().unwrap_or(json!({})).to_string())?;
+            // "mode" overrides the preset's; absent, the preset decides (default oneshot).
+            match v.get("mode") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(m)) if m == "oneshot" => preset.mix.mode = deck_core::preset::Mode::Oneshot,
+                Some(Value::String(m)) if m == "review" => preset.mix.mode = deck_core::preset::Mode::Review,
+                Some(Value::String(m)) => return Err(format!("unknown mode '{m}' (oneshot or review)")),
                 Some(_) => return Err("\"mode\" must be a string".into()),
-            };
-            if mode != "oneshot" {
-                return Err(format!("mode '{mode}' is not available yet (P1 offers oneshot)"));
             }
-            let preset = Preset::from_json(&v.get("preset").cloned().unwrap_or(json!({})).to_string())?;
             let dry_run = match v.get("dry_run") {
                 None | Some(Value::Null) => false,
                 Some(Value::Bool(b)) => *b,
@@ -849,8 +1087,29 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
             if preset.provider.name == deck_core::preset::ProviderKind::Replay {
                 return Err("the replay provider is not available over --stdio".into());
             }
+            // A server address chosen by another program could receive the stored key for
+            // compatible servers: only the providers' official addresses over --stdio.
+            if preset.provider.base_url.is_some() {
+                return Err("base_url is not available over --stdio; set a custom server on the command line".into());
+            }
             let profiles = load_profiles(&preset, true).map_err(|e| e.to_string())?;
+            if preset.mix.mode == deck_core::preset::Mode::Review {
+                let out = deck_mix::review(text()?, lex, &cfg, &preset, &deck_mix::RunOptions { dry_run, profiles })?;
+                return serde_json::to_value(out).map_err(|e| e.to_string());
+            }
             let out = deck_mix::oneshot(text()?, lex, &cfg, &preset, &deck_mix::RunOptions { dry_run, profiles })?;
+            serde_json::to_value(out).map_err(|e| e.to_string())
+        }
+        // Splice accepted review patches into the chapter: {"text", "patches": <patch set>,
+        // "accept": ["3.1", "T:*"]}. No model calls.
+        "apply" => {
+            let set: deck_core::mix::review::PatchSet =
+                serde_json::from_value(v.get("patches").cloned().ok_or("missing \"patches\"")?).map_err(|e| format!("\"patches\" is not a patch set: {e}"))?;
+            let accept: Vec<String> = match v.get("accept") {
+                Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string).ok_or("\"accept\" must be a list of strings")).collect::<Result<_, _>>()?,
+                _ => return Err("\"accept\" must be a list of patch ids".into()),
+            };
+            let out = deck_core::mix::review::apply(text()?, lex, &cfg, &set, &accept)?;
             serde_json::to_value(out).map_err(|e| e.to_string())
         }
         // For front ends: what can be shown and set, without parsing CLI output.
@@ -904,7 +1163,7 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
             }
             Ok(Value::Object(m))
         }
-        other => Err(format!("unknown op '{other}' (ping, analyze, transform, mix, signals, rules, profiles, compare, keys)")),
+        other => Err(format!("unknown op '{other}' (ping, analyze, transform, mix, apply, signals, rules, profiles, compare, keys)")),
     }
 }
 
@@ -951,6 +1210,42 @@ pub fn stdio(lex: &LexArgs, config: Option<&Path>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn outputs_never_land_on_inputs_or_each_other() {
+        let dir = std::env::temp_dir().join(format!("deck-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let chapter = dir.join("chapter.md");
+        std::fs::write(&chapter, "text").unwrap();
+        // A new file named two ways (relative to an existing folder, and absolute) is one file.
+        let new_abs = dir.join("out.json");
+        assert!(same_file(&new_abs, &dir.join(".").join("out.json")));
+        // Windows names differ only in case: the same file there.
+        assert_eq!(same_file(&new_abs, &dir.join("OUT.json")), cfg!(windows));
+        // The report never over the chapter, even in one-shot mode; the two outputs never together.
+        assert!(check_paths(&[&chapter], None, Some(&chapter), true).is_err());
+        assert!(check_paths(&[&chapter], Some(&new_abs), Some(&dir.join(".").join("out.json")), true).is_err());
+        // One-shot may replace the chapter; review may not.
+        assert!(check_paths(&[&chapter], Some(&chapter), None, true).is_ok());
+        assert!(check_paths(&[&chapter], Some(&chapter), None, false).is_err());
+        assert!(check_paths(&[&chapter], Some(&new_abs), Some(&dir.join("r.json")), false).is_ok());
+        // A report written to a hard link of the chapter replaces the link, never the chapter.
+        let link = dir.join("link.json");
+        if std::fs::hard_link(&chapter, &link).is_ok() {
+            write_out(Some(&link), "{}").unwrap();
+            assert_eq!(std::fs::read_to_string(&chapter).unwrap(), "text");
+        }
+        // A relative name and an absolute one for the same new file.
+        let here = std::env::current_dir().unwrap();
+        let rel = Path::new("deck-new-out.json");
+        assert!(same_file(rel, &here.join("deck-new-out.json")));
+        // Writing leaves no temporary file behind.
+        write_out(Some(&new_abs), "{}").unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().ends_with(".deck-tmp")).collect();
+        assert!(left.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     #[test]

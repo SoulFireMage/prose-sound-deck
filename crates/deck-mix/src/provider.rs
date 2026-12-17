@@ -5,7 +5,7 @@ use deck_core::preset::{ProviderConfig, ProviderKind};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -28,7 +28,8 @@ pub enum Billed {
     /// Unknown (timeout or lost connection after sending): charge the reservation.
     Unknown,
     /// Billed with this usage (e.g. a reply cut off at max_tokens, or a refusal).
-    Usage { in_tokens: usize, out_tokens: usize },
+    /// `cost` is the provider's own figure, when it gives one.
+    Usage { in_tokens: usize, out_tokens: usize, cost: Option<f64> },
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +56,11 @@ impl std::fmt::Display for CallError {
 pub trait Provider {
     /// `key` identifies the request for replay providers (e.g. "0" or "repair:0").
     fn complete(&mut self, key: &str, system: &str, user: &str, max_tokens: usize) -> Result<Completion, CallError>;
+    /// A reply already held for this request (a cache hit), without calling out. Free, so it is
+    /// served whatever the budget says.
+    fn peek(&mut self, _key: &str, _system: &str, _user: &str, _max_tokens: usize) -> Option<Completion> {
+        None
+    }
 }
 
 /// ~/.prosedeck
@@ -286,7 +292,7 @@ impl Provider for OpenAiCompatible {
         let u = &v["usage"];
         let usage = (u["prompt_tokens"].as_u64(), u["completion_tokens"].as_u64());
         let billed = match usage {
-            (Some(i), Some(o)) => Billed::Usage { in_tokens: i as usize, out_tokens: o as usize },
+            (Some(i), Some(o)) => Billed::Usage { in_tokens: i as usize, out_tokens: o as usize, cost: u["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0) },
             _ => Billed::Unknown,
         };
         if let Some(err) = v.get("error") {
@@ -355,7 +361,7 @@ impl Provider for Anthropic {
         let u = &v["usage"];
         let usage = (u["input_tokens"].as_u64(), u["output_tokens"].as_u64());
         let billed = match usage {
-            (Some(i), Some(o)) => Billed::Usage { in_tokens: i as usize, out_tokens: o as usize },
+            (Some(i), Some(o)) => Billed::Usage { in_tokens: i as usize, out_tokens: o as usize, cost: None },
             _ => Billed::Unknown,
         };
         match v["stop_reason"].as_str() {
@@ -436,28 +442,40 @@ pub struct Cached<P: Provider> {
     salt: String,
 }
 
-impl<P: Provider> Provider for Cached<P> {
-    fn complete(&mut self, key: &str, system: &str, user: &str, max_tokens: usize) -> Result<Completion, CallError> {
+impl<P: Provider> Cached<P> {
+    fn path(&self, system: &str, user: &str, max_tokens: usize) -> PathBuf {
         let mut h = Sha256::new();
         for part in [self.salt.as_str(), system, user, &max_tokens.to_string()] {
             h.update(part.as_bytes());
             h.update([0u8]);
         }
         let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        let path = self.dir.join(format!("{hex}.json"));
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                if let Some(t) = v["text"].as_str() {
-                    return Ok(Completion {
-                        text: t.to_string(),
-                        in_tokens: v["in_tokens"].as_u64().unwrap_or(0) as usize,
-                        out_tokens: v["out_tokens"].as_u64().unwrap_or(0) as usize,
-                        usage_known: true,
-                        cost: None,
-                        cached: true,
-                    });
-                }
-            }
+        self.dir.join(format!("{hex}.json"))
+    }
+
+    fn lookup(&self, path: &Path) -> Option<Completion> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let t = v["text"].as_str()?;
+        Some(Completion {
+            text: t.to_string(),
+            in_tokens: v["in_tokens"].as_u64().unwrap_or(0) as usize,
+            out_tokens: v["out_tokens"].as_u64().unwrap_or(0) as usize,
+            usage_known: true,
+            cost: None,
+            cached: true,
+        })
+    }
+}
+
+impl<P: Provider> Provider for Cached<P> {
+    fn peek(&mut self, _key: &str, system: &str, user: &str, max_tokens: usize) -> Option<Completion> {
+        self.lookup(&self.path(system, user, max_tokens))
+    }
+
+    fn complete(&mut self, key: &str, system: &str, user: &str, max_tokens: usize) -> Result<Completion, CallError> {
+        let path = self.path(system, user, max_tokens);
+        if let Some(c) = self.lookup(&path) {
+            return Ok(c);
         }
         // Only successful, key-free replies reach this point (providers reject the rest).
         let c = self.inner.complete(key, system, user, max_tokens)?;
