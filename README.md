@@ -12,7 +12,7 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 | **P1** | Profiles, `compare`, `suggest`, deterministic transforms, one-shot mix mode, `--stdio` | **Built** |
 | **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
 | **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built**; fiction benchmark run, fiction-trained model optional and non-commercial (see below) |
-| P3 | Review mode (in the desktop app), profile and curve targets | Planned |
+| P3 | Review mode (in the desktop app), profile and curve targets | Profile and curve targets **built**; review mode next |
 | Later | Local web viewer (`deck serve`) | Deferred |
 
 The core crate makes no network, LLM or file calls: analysis, transforms, planning, prompts and the score gate are deterministic. Only `deck-mix` talks to a model.
@@ -151,6 +151,27 @@ deck mix chapter.md --preset examples/tighten.toml -o mixed.md --report mix.json
 4. The **score gate** checks each returned paragraph for changed names, numbers, negations, speaker attributions or quoted dialogue, and for copying another paragraph. A paragraph that fails is put back as it was and the rest of its island is judged without it; the whole island goes back if the reply is malformed or most of its changes fail. An island is also put back if it changes length too much, does not move the target, overshoots the band, or pushes another signal out of range. The result is never worse on the objective than the transformed text.
 5. `--repair 1` makes one more call for the rejected islands, telling the model why they were rejected.
 
+**Three kinds of target.** Any mix can combine them:
+
+| Kind | Command line | Means |
+|---|---|---|
+| relative | `-r echo.near=-1` | Move the signal by that many robust deviations of this chapter. |
+| profile | `-t echo.near=profile:mine` | Bring the chapter into a stored profile's usual range (its middle half, p25–p75, around the profile's average; each side at least half of `tolerance` × the profile's spread), while keeping the profile's **envelope**: how much its passages vary, how often they spike outside its usual range, and how much each passage follows the last. Mixing only towards the average would flatten the prose, so the envelope's distance is part of the objective (`envelope_weight`, default 0.5) and the target only counts as met when the envelope is close too: a chapter that is in range but too even is asked to vary more (in at most 40% of its passages, the flattest first, never as a whole-scene rewrite), and one that is too spiky to bring its extremes in. With `envelope_weight = 0` the envelope is off: only the range counts. A completely flat rewrite scores as far from the envelope, not as a match. The direction is judged after the transforms, so a transform that carries the chapter past the profile is corrected the other way. The profile must be built with the same configuration and dictionaries, and for the grammar-based signals the same POS model. |
+| curve | `--curve shape.toml` | A move that changes along the chapter, set by control points: more tension towards the end, calmer at the start. The chapter is judged in tenths, each sample against the curve at its own position. Only paragraphs in a tenth that is off the curve are sent, each asked to move the way its tenth must, so one island can be asked to go up in one place and down in another. A tenth that loses all its samples counts as far off, so cutting a sentence cannot win. |
+
+For every kind, the gate keeps an island only if it moves at least one of its targets the right way (for a curve or profile: brings the chapter closer to it) and moves none the wrong way, and the islands kept together must not take any curve or profile target further away (one already met only has to stay met). A rewrite that removes every measurement of a target, or of a stretch of a curve, is refused. Measurements are compared where they sit in the transformed chapter, so text that merely shifts because an earlier island grew does not count as moved. Directions are judged after the transforms for every kind. A repair round (`--repair 1`) only retries islands with a target the kept rewrites have not met and still need moving the planned way, with the plan's original brief. A curve stretch counts as measured if any sentence or window still overlaps it. "Vary more" and "even out" requests go to at most 40% of their candidate passages, spread through the chapter.
+
+A curve file lists only `[[target]]` tables (any other section is an error rather than being ignored); a preset can hold curve targets too. `at` is `start`, `end`, a paragraph (`¶12`), the start of a scene (`scene 2`) or a fraction of the chapter (`0.7`), and `delta` is in robust deviations of this chapter, interpolated in between. Paragraph and scene points name the original's paragraphs and scenes and are carried through the transforms' edits; after model rewrites they are approximate (rewrites change lengths), and two points at the same place must agree:
+
+```toml
+[[target]]
+signal = "sentence.length"
+kind = "curve"
+points = [{ at = "start", delta = -1 }, { at = "0.7", delta = 1 }, { at = "end", delta = 0 }]
+```
+
+In a preset, a profile target is `kind = "profile"` with `profile = "mine"`. Targets given on the command line replace a preset's for the same signal; two on the command line for the same signal are an error. Over `--stdio`, profiles are named by their stored name only, never a path, and the replay provider (which reads a named file) is refused. On Chapter 71's GLM draft, against a profile of the other two drafts, a dry run finds nearby repetition far outside the profile's range (0.079 against 0.014–0.036) and sentence length already within it, so only the repetition is sent.
+
 `--dry-run` shows the plan and the estimated cost and makes no calls. `--max-calls` and `--max-cost` stop a run before it overspends: before each call the run reserves the most that call could cost (its whole output allowance, including room for reasoning), and calls that fail after being billed still count (`--max-calls` counts billed calls; a request the provider turns away unbilled, such as a rate-limit reply, is retried at most twice and not counted). Reasoning ("thinking") tokens are not in the estimate, so expect the real cost to be higher; `--effort low` keeps them down. Anthropic models have built-in list prices; for other providers give `--price-in` and `--price-out` (per million tokens) to use `--max-cost`. Replies are cached under `~/.prosedeck/cache` (`deck cache clear` empties it), so re-running the same mix costs nothing. `examples/tighten.toml` is a commented preset.
 
 **Providers and keys.** `anthropic` (default model `claude-opus-5-5`), `openrouter`, `openai` (or any OpenAI-compatible server via `--base-url`), and `replay` (replies from a JSON file, for tests). Keys come only from `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` or `OPENAI_API_KEY`, or from `~/.prosedeck/keys.toml`: `deck keys init` creates that file as a commented template to paste keys into, and `deck keys status` shows which providers have a key. There are no key flags, and keys are never printed, logged or cached; anything key-shaped in an error message is redacted. The `anthropic` and `openrouter` providers only talk to their official addresses. A custom `--base-url` never receives an official key: it uses `PROSEDECK_COMPAT_API_KEY` or `compatible = "…"` in `keys.toml`.
@@ -169,7 +190,7 @@ Ops: `ping`, `analyze`, `transform`, `mix` (with `"dry_run": true` for an estima
 
 - `typo.quote_style` and `lex.contractions` are left out of `deck suggest`: they are a direction the author chooses, not a fix.
 - Two transforms (`punct.semicolon_to_stop`, `lex.intensifiers`) and `phrase_map` entries with a `pos` constraint need the POS model; without it, naming them is an error, not a silent no-op.
-- Review mode, the LLM judge, and profile or curve targets arrive in P3. A preset that asks for them is rejected.
+- Review mode and the LLM judge arrive later in P3. A preset that asks for them is rejected.
 - Profiles do not yet store per-signal coverage (spec §7).
 
 ## A first trial

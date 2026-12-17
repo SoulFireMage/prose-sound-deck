@@ -3,8 +3,8 @@
 //! parsing and the score gate. The network calls live in the `deck-mix` crate.
 
 use crate::analysis::Report;
-use crate::preset::{Preset, Scope};
-use crate::profile::{median_mad, MAD_SCALE};
+use crate::preset::{parse_at, At, MixOptions, Preset, Scope, TargetKind};
+use crate::profile::{self, median_mad, Profile, MAD_SCALE};
 use crate::stats::round;
 use crate::text::{self, Doc, QuoteRole, Stream, SPEECH_VERBS};
 use crate::transform::{self, TransformOutput};
@@ -23,16 +23,104 @@ pub const MIX_SCHEMA: &str = "prosedeck.mix/0.1";
 pub struct Resolved {
     pub signal: String,
     pub stream: Stream,
+    pub kind: TargetKind,
+    /// The move in robust z: as asked (relative), or the distance from the original to the
+    /// profile's mean of windows (profile); 0 for a curve, whose move varies along the chapter.
     pub delta: f64,
     pub weight: f64,
     pub tolerance: f64,
-    /// Robust scale (1.4826 · MAD of the original's samples; SD if MAD is zero).
+    /// Robust scale (1.4826 · MAD of the original's samples, or of the profile's for a profile
+    /// target; SD if MAD is zero).
     pub sigma: f64,
     /// Chapter location (mean of samples) in the original.
     pub original: f64,
     pub center: f64,
+    /// How far the band reaches below and above the centre, in signal units: tolerance · sigma,
+    /// or for a profile target the distance to its p25 and p75 (spec §8.2), stretched to hold the
+    /// centre and at least 0.5 · tolerance · the profile's sigma on each side.
+    pub lo: f64,
+    pub hi: f64,
+    /// The band the chapter location must reach (for a curve: the span of its bands).
     pub band: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Curve: (fraction of the chapter, centre there), sorted by fraction.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub curve: Vec<[f64; 2]>,
+    /// Profile: the envelope to keep (spread, spike rate, autocorrelation).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<Envelope>,
+    /// Curve: which of the chapter's stretches had samples after the transforms. A stretch that
+    /// loses all its samples counts as far off the curve, so dropping a sentence cannot win.
+    #[serde(skip)]
+    pub covered: Vec<bool>,
+    /// Curve: the points placed on the original text (for scoring the original).
+    #[serde(skip)]
+    curve_original: Vec<[f64; 2]>,
+    /// Relative and profile: the way the transformed chapter still has to move to reach the
+    /// band (+1, -1, or 0 when its location is already inside). Judged after the transforms,
+    /// which may have carried it past the band.
+    #[serde(skip)]
+    pub post_dir: f64,
 }
+
+/// A profile's envelope for one signal and stream: how much its windows vary, how often they
+/// spike outside p05–p95, and how much each window follows the last.
+#[derive(Debug, Clone, Serialize)]
+pub struct Envelope {
+    pub sigma: f64,
+    pub p05: Option<f64>,
+    pub p95: Option<f64>,
+    pub spike_rate: Option<f64>,
+    pub ac1: Option<f64>,
+}
+
+impl Resolved {
+    pub fn is_curve(&self) -> bool {
+        !self.curve.is_empty()
+    }
+
+    /// The target centre at a fraction of the chapter (constant except for a curve).
+    pub fn center_at(&self, frac: f64) -> f64 {
+        let c = &self.curve;
+        if c.is_empty() {
+            return self.center;
+        }
+        if frac <= c[0][0] {
+            return c[0][1];
+        }
+        for w in c.windows(2) {
+            let ([x0, y0], [x1, y1]) = (w[0], w[1]);
+            if frac <= x1 {
+                return if x1 > x0 { y0 + (y1 - y0) * (frac - x0) / (x1 - x0) } else { y1 };
+            }
+        }
+        c[c.len() - 1][1]
+    }
+
+    /// The direction a single-direction target pushes (+1 up, -1 down, 0 none): from where the
+    /// transformed chapter is towards the band. 0 for a curve, and once the band is reached.
+    fn dir(&self) -> f64 {
+        if self.is_curve() {
+            0.0
+        } else {
+            self.post_dir
+        }
+    }
+
+    /// Judged by its loss rather than by a direction: a curve (whose direction changes along
+    /// the chapter) and a profile target (whose envelope has no direction).
+    fn loss_based(&self) -> bool {
+        self.kind != TargetKind::Relative
+    }
+}
+
+/// A profile target counts as met when its location is in the band and its envelope loss is at
+/// most this (for example, a spread within about half to double the profile's).
+pub const ENVELOPE_OK: f64 = 0.5;
+
+/// The share of a too-even target's in-band paragraphs that are asked to vary.
+const VARY_SHARE: f64 = 0.4;
 
 /// A non-target signal watched for collateral drift.
 #[derive(Debug, Clone)]
@@ -65,13 +153,15 @@ pub fn location(report: &Report, signal: &str, stream: Stream) -> Option<f64> {
 fn robust_sigma(v: &[f64]) -> Option<f64> {
     let (_, mad) = median_mad(v);
     let s = mad.map(|m| MAD_SCALE * m).unwrap_or(0.0);
-    if s > 0.0 {
+    let m = v.iter().sum::<f64>() / v.len().max(1) as f64;
+    // Floating-point noise from identical values is not variation.
+    let noise = 1e-9 * m.abs().max(1.0);
+    if s > noise {
         return Some(s);
     }
     if v.len() > 1 {
-        let m = v.iter().sum::<f64>() / v.len() as f64;
         let sd = (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (v.len() - 1) as f64).sqrt();
-        if sd > 0.0 {
+        if sd > noise {
             return Some(sd);
         }
     }
@@ -91,31 +181,327 @@ fn local(report: &Report, signal: &str, stream: Stream, a: usize, b: usize) -> (
     }
 }
 
-/// Distance outside a band, in sigmas (0 inside).
+/// Distance outside the band around `center`, in sigmas (0 inside).
+fn outside_at(x: f64, center: f64, t: &Resolved) -> f64 {
+    let d = if x < center - t.lo {
+        center - t.lo - x
+    } else if x > center + t.hi {
+        x - center - t.hi
+    } else {
+        0.0
+    };
+    // Stored profile figures are rounded to six decimals; a chapter that matches its own profile
+    // must not land a rounding error outside the band. A non-finite value is never in a band.
+    if !d.is_finite() || !x.is_finite() {
+        return f64::INFINITY;
+    }
+    if d <= 1e-6 * center.abs().max(1.0) {
+        return 0.0;
+    }
+    d / t.sigma
+}
+
+/// Distance outside the band, in sigmas (0 inside), for a single-centre target.
 fn outside(x: f64, t: &Resolved) -> f64 {
-    ((x - t.center).abs() / t.sigma - t.tolerance).max(0.0)
+    outside_at(x, t.center, t)
+}
+
+/// Segments a curve is checked over: the chapter split into this many equal stretches.
+const CURVE_SEGMENTS: usize = 10;
+
+/// Samples by tenth of the chapter: (position as a fraction, value).
+type Bins = Vec<Vec<(f64, f64)>>;
+
+/// The samples in each tenth of the chapter, with their values and positions. A sample spanning
+/// several tenths counts in each, placed at the middle of its part in that tenth, so a long
+/// sentence or window is judged against the curve wherever it lies (and joining sentences
+/// across a boundary cannot empty a tenth without its value being scored there).
+fn curve_bins(report: &Report, t: &Resolved) -> Option<Bins> {
+    let series = report.signals.get(t.signal.as_str()).and_then(|s| s.streams.get(t.stream.as_str()))?;
+    let len = report.document.bytes.max(1);
+    let mut bins = vec![Vec::new(); CURVE_SEGMENTS];
+    for smp in &series.samples {
+        let Some(v) = smp.value else { continue };
+        for (k, frac) in sample_parts(smp.span, len) {
+            bins[k].push((frac, v));
+        }
+    }
+    Some(bins)
+}
+
+/// The tenths a sample's span overlaps, each with the position (as a fraction of the chapter)
+/// of the middle of its part in that tenth. An empty span is one point, in one tenth.
+fn sample_parts(span: [usize; 2], len: usize) -> Vec<(usize, f64)> {
+    let lenf = len as f64;
+    if span[1] <= span[0] {
+        let (a, _) = tenth_range(span, len);
+        return vec![(a, span[0] as f64 / lenf)];
+    }
+    let (a, b) = tenth_range(span, len);
+    let n = CURVE_SEGMENTS as f64;
+    (a..=b)
+        .map(|k| {
+            let lo = (k as f64 * lenf / n).max(span[0] as f64);
+            let hi = ((k + 1) as f64 * lenf / n).min(span[1] as f64);
+            (k, (lo + hi.max(lo)) / 2.0 / lenf)
+        })
+        .collect()
+}
+
+/// The first and last tenth a byte span overlaps (tenth k is [k·len/10, (k+1)·len/10)).
+fn tenth_range(span: [usize; 2], len: usize) -> (usize, usize) {
+    let n = CURVE_SEGMENTS as u128;
+    let a = ((span[0] as u128 * n / len as u128) as usize).min(CURVE_SEGMENTS - 1);
+    if span[1] <= span[0] {
+        return (a, a);
+    }
+    let b = ((span[1] as u128 * n - 1) / len as u128) as usize;
+    (a, b.clamp(a, CURVE_SEGMENTS - 1))
+}
+
+/// Which tenths of the chapter any valued sample touches (by its span, not just its middle), so
+/// a sentence joined across a boundary or a window that slides a little still counts as there.
+fn tenths_touched(report: &Report, t: &Resolved) -> Option<Vec<bool>> {
+    let series = report.signals.get(t.signal.as_str()).and_then(|s| s.streams.get(t.stream.as_str()))?;
+    let len = report.document.bytes.max(1);
+    let mut touched = vec![false; CURVE_SEGMENTS];
+    for smp in &series.samples {
+        if smp.value.is_none() {
+            continue;
+        }
+        let (a, b) = tenth_range(smp.span, len);
+        for x in &mut touched[a..=b.max(a)] {
+            *x = true;
+        }
+    }
+    Some(touched)
+}
+
+/// The penalty for a measurement that disappears (a signal or a curve stretch with no samples
+/// left), in squared sigmas: as if it were ten sigmas out.
+const MISSING: f64 = 100.0;
+
+/// How far a target is from its band, squared, in sigmas: from the chapter location, or for a
+/// curve, the mean over the chapter's tenths of how far each tenth sits from the curve (each
+/// sample compared with the curve at its own position, so a narrow peak is not missed). A tenth
+/// that had samples after the transforms and has none now counts as [`MISSING`]. None when the
+/// signal has no samples.
+pub fn target_loss(report: &Report, t: &Resolved) -> Option<f64> {
+    if !t.is_curve() {
+        return location(report, &t.signal, t.stream).map(|x| outside(x, t).powi(2));
+    }
+    let bins = curve_bins(report, t)?;
+    if bins.iter().all(Vec::is_empty) {
+        return None;
+    }
+    // Over all ten tenths, so a tenth that gains its first sample does not dilute the others.
+    let touched = tenths_touched(report, t).unwrap_or_default();
+    let mut total = 0.0;
+    for (k, bin) in bins.iter().enumerate() {
+        match curve_residual(bin, t) {
+            Some(r) => total += outside_at(r, 0.0, t).powi(2),
+            None if t.covered.get(k).copied().unwrap_or(false) && !touched.get(k).copied().unwrap_or(false) => total += MISSING,
+            None => {}
+        }
+    }
+    Some(total / CURVE_SEGMENTS as f64)
+}
+
+/// Which way a paragraph should move for a curve, and how much it matters: each of its samples
+/// that sits in a tenth that is off the curve, on the same side as its tenth, votes for moving
+/// back, weighted by how far off the tenth is. Returns the (up, down) votes; None when no sample
+/// votes.
+fn curve_push(report: &Report, t: &Resolved, bins: &Bins, a: usize, b: usize) -> Option<(f64, f64)> {
+    let series = report.signals.get(t.signal.as_str()).and_then(|s| s.streams.get(t.stream.as_str()))?;
+    let len = report.document.bytes.max(1);
+    let (mut up, mut down) = (0.0, 0.0);
+    for smp in series.samples.iter().filter(|s| s.span[0] < b && s.span[1] > a) {
+        let Some(v) = smp.value else { continue };
+        // In every tenth the sample covers, at the same positions curve_bins scores it.
+        for (k, frac) in sample_parts(smp.span, len) {
+            let Some(r) = curve_residual(&bins[k], t) else { continue };
+            let off = outside_at(r, 0.0, t);
+            if off > 0.0 && (v - t.center_at(frac)) * r > 0.0 {
+                if r < 0.0 {
+                    up += off;
+                } else {
+                    down += off;
+                }
+            }
+        }
+    }
+    if up == 0.0 && down == 0.0 {
+        None
+    } else {
+        Some((up, down))
+    }
+}
+
+/// Choose at most [`VARY_SHARE`] of the candidate paragraphs (at least one): those scoring
+/// lowest (or highest), taking equal scores evenly across the chapter rather than from its start.
+fn pick_spread(mut pool: Vec<(usize, f64)>, lowest: bool) -> Vec<usize> {
+    if pool.is_empty() {
+        return Vec::new();
+    }
+    let keep = ((pool.len() as f64 * VARY_SHARE).floor() as usize).max(1);
+    pool.sort_by(|a, b| if lowest { a.1.total_cmp(&b.1) } else { b.1.total_cmp(&a.1) }.then(a.0.cmp(&b.0)));
+    // Every candidate strictly better than the cut-off is taken; the remaining places go to
+    // those tied with it, spread evenly in chapter order.
+    let cut = pool[keep - 1].1;
+    let tied = |x: f64| (x - cut).abs() <= 1e-12;
+    let better = |x: f64| !tied(x) && if lowest { x < cut } else { x > cut };
+    let mut out: Vec<usize> = pool.iter().filter(|x| better(x.1)).map(|x| x.0).collect();
+    let mut ties: Vec<usize> = pool.iter().filter(|x| tied(x.1)).map(|x| x.0).collect();
+    ties.sort_unstable();
+    let left = keep - out.len();
+    out.extend((0..left).map(|i| ties[i * ties.len() / left]));
+    out.sort_unstable();
+    out
+}
+
+/// The values of a target's samples that overlap a byte range.
+fn sample_values(report: &Report, t: &Resolved, a: usize, b: usize) -> Vec<f64> {
+    report
+        .signals
+        .get(t.signal.as_str())
+        .and_then(|s| s.streams.get(t.stream.as_str()))
+        .map(|series| series.samples.iter().filter(|s| s.span[0] < b && s.span[1] > a).filter_map(|s| s.value).collect())
+        .unwrap_or_default()
+}
+
+/// How far a tenth's samples sit from the curve on average (each at its own position).
+fn curve_residual(bin: &[(f64, f64)], t: &Resolved) -> Option<f64> {
+    (!bin.is_empty()).then(|| bin.iter().map(|(f, v)| v - t.center_at(*f)).sum::<f64>() / bin.len() as f64)
+}
+
+/// Is the target met: inside its band, along its curve, or for a profile target inside the
+/// band with an envelope close to the profile's ([`ENVELOPE_OK`])?
+pub fn target_met(report: &Report, t: &Resolved) -> bool {
+    target_loss(report, t).is_some_and(|l| l == 0.0) && (t.envelope.is_none() || envelope_loss(report, t) <= ENVELOPE_OK)
+}
+
+/// A target's loss as the gate judges loss-based targets: its distance plus its weighted
+/// envelope loss.
+fn shaped_loss(report: &Report, t: &Resolved, m: &MixOptions) -> f64 {
+    target_loss(report, t).unwrap_or(MISSING) + m.envelope_weight * envelope_loss(report, t)
+}
+
+/// What a profile target in its band but with its envelope off asks for, from whichever part of
+/// the envelope is furthest off: its spread (too even or too wide), its spikes (too few or too
+/// many passages beyond the profile's usual range) or its autocorrelation (passages that follow
+/// each other too closely: vary more). A chapter that alternates more than the profile is left
+/// alone: there is no plain instruction for it.
+fn envelope_need(report: &Report, t: &Resolved) -> Need {
+    let Some(env) = t.envelope.as_ref() else { return Need::Nothing };
+    let Some(series) = report.signals.get(t.signal.as_str()).and_then(|s| s.streams.get(t.stream.as_str())) else { return Need::Nothing };
+    let v: Vec<f64> = series.samples.iter().filter_map(|x| x.value).collect();
+    if v.is_empty() || env.sigma <= 0.0 {
+        return Need::Nothing;
+    }
+    let seq = vec![profile::disjoint(&series.samples)];
+    let ratio = if v.len() >= 2 { robust_sigma(&v).unwrap_or(0.0) } else { 0.0 }.max(0.05 * env.sigma) / env.sigma;
+    let spread = ratio.ln().powi(2);
+    let spike = match (env.p05, env.p95, env.spike_rate) {
+        (Some(a), Some(b), Some(sp)) => profile::spike_rate(&seq, a, b).map(|s| (s - sp, ((s - sp) / 0.1).powi(2))),
+        _ => None,
+    };
+    // Only a chapter more autocorrelated than the profile can be helped (by varying it); one
+    // less so is not something a rewrite brief can ask for, so it does not decide the need.
+    let ac = env.ac1.map(|ap| {
+        let a = profile::ac1(&seq).unwrap_or(0.0);
+        (a - ap, ((a - ap) / 0.3).powi(2))
+    }).filter(|a| a.0 > 0.0);
+    let worst = spread.max(spike.map_or(0.0, |s| s.1)).max(ac.map_or(0.0, |a| a.1));
+    // Nothing a rewrite can fix is far enough off to be worth sending (the rest, such as a
+    // chapter less autocorrelated than the profile, gets a warning instead).
+    if worst <= ENVELOPE_OK {
+        return Need::Nothing;
+    }
+    if worst == spread {
+        if ratio < 1.0 { Need::Vary } else { Need::Tame }
+    } else if spike.is_some_and(|s| s.1 == worst) {
+        if spike.unwrap().0 > 0.0 { Need::Tame } else { Need::Vary }
+    } else if ac.is_some() {
+        Need::Vary
+    } else {
+        Need::Nothing
+    }
+}
+
+/// How far the chapter's envelope is from a profile target's: the squared log ratio of the
+/// spreads, the spike-rate gap in tenths and the autocorrelation gap in units of 0.3, averaged
+/// over the terms both sides have. 0 for other targets.
+pub fn envelope_loss(report: &Report, t: &Resolved) -> f64 {
+    let Some(env) = &t.envelope else { return 0.0 };
+    let Some(series) = report.signals.get(t.signal.as_str()).and_then(|s| s.streams.get(t.stream.as_str())) else { return 0.0 };
+    let v: Vec<f64> = series.samples.iter().filter_map(|x| x.value).collect();
+    let seq = vec![profile::disjoint(&series.samples)];
+    let mut terms = Vec::new();
+    // A flat chapter has no measurable spread: it is not excused, it is as far off as a spread
+    // a twentieth of the profile's (about 9 squared log units). One sample has no spread either.
+    if !v.is_empty() && env.sigma > 0.0 {
+        let sd = if v.len() >= 2 { robust_sigma(&v).unwrap_or(0.0) } else { 0.0 };
+        terms.push((sd.max(0.05 * env.sigma) / env.sigma).ln().powi(2));
+    }
+    if let (Some(p05), Some(p95), Some(sp)) = (env.p05, env.p95, env.spike_rate) {
+        if let Some(s) = profile::spike_rate(&seq, p05, p95) {
+            terms.push(((s - sp) / 0.1).powi(2));
+        }
+    }
+    if let (Some(ap), false) = (env.ac1, v.is_empty()) {
+        // Autocorrelation is undefined for a flat or too short run; count it as none.
+        let a = profile::ac1(&seq).unwrap_or(0.0);
+        terms.push(((a - ap) / 0.3).powi(2));
+    }
+    if terms.is_empty() {
+        0.0
+    } else {
+        terms.iter().sum::<f64>() / terms.len() as f64
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub struct Objective {
     pub local: f64,
+    /// Envelope loss of profile targets (0 without them).
+    pub envelope: f64,
     pub edit: f64,
     pub total: f64,
 }
 
-fn objective(report: &Report, targets: &[Resolved], edit_cost: f64, lambda: f64) -> Objective {
+fn objective(report: &Report, targets: &[Resolved], edit_cost: f64, m: &MixOptions) -> Objective {
     let mut local = 0.0;
+    let mut envelope = 0.0;
     for t in targets {
         // A signal that disappears (no samples) counts as far outside its band.
-        let d = location(report, &t.signal, t.stream).map(|x| outside(x, t)).unwrap_or(10.0);
-        local += t.weight * d * d;
+        local += t.weight * target_loss(report, t).unwrap_or(100.0);
+        envelope += t.weight * envelope_loss(report, t);
     }
-    Objective { local: round(local), edit: round(edit_cost), total: round(local + lambda * edit_cost) }
+    Objective {
+        local: round(local),
+        envelope: round(envelope),
+        edit: round(edit_cost),
+        total: round(local + m.envelope_weight * envelope + m.edit_cost_weight * edit_cost),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Plan
 // ---------------------------------------------------------------------------------------------
+
+/// What a target asks of the paragraphs after the transforms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Need {
+    Nothing,
+    /// Move every flagged paragraph this way (+1 up, -1 down).
+    Move(f64),
+    /// Follow the curve: each paragraph towards the curve where it sits.
+    Curve,
+    /// A profile target in its band but flatter than the profile: vary more.
+    Vary,
+    /// A profile target in its band but spikier than the profile: bring the extremes in.
+    Tame,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Island {
@@ -153,6 +539,7 @@ pub struct Plan {
     pub report_original: Report,
     pub report_post: Report,
     pub targets: Vec<Resolved>,
+    targets_original: Vec<Resolved>,
     monitors: Vec<Monitor>,
     /// Every target already in its band after the transforms: no LLM calls.
     pub met: bool,
@@ -300,6 +687,61 @@ fn structural(text: &str, span: (usize, usize)) -> bool {
 
 /// Plan a one-shot mix: transforms, re-analysis, targets, flagged paragraphs, islands, batches.
 pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<Plan, String> {
+    plan_with(src, lex, cfg, preset, &BTreeMap::new())
+}
+
+/// Sort curve points by position; two at the same place must agree, and are merged.
+fn coalesce(mut pts: Vec<[f64; 2]>, sigma: f64) -> Result<Vec<[f64; 2]>, String> {
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut merged: Vec<[f64; 2]> = Vec::new();
+    for p in pts {
+        match merged.last() {
+            Some(q) if (q[0] - p[0]).abs() < 1e-9 => {
+                if (q[1] - p[1]).abs() > 1e-9 * sigma.max(1.0) {
+                    return Err(format!("two curve points fall at the same place ({:.3} of the chapter) with different deltas", p[0]));
+                }
+            }
+            _ => merged.push(p),
+        }
+    }
+    Ok(merged)
+}
+
+/// Where a curve point falls, as a fraction of the transformed chapter. Paragraph and scene
+/// points name the original's paragraphs and scenes; their positions are carried through the
+/// transforms' edits, so a transform that shortens scene 1 does not move scene 2's point.
+fn at_frac(at: &str, doc: &Doc, transforms: &TransformOutput) -> Result<f64, String> {
+    let post_len = transforms.text.len().max(1) as f64;
+    let start = match parse_at(at)? {
+        At::Frac(f) => return Ok(f),
+        At::Para(n) => doc.paragraphs.get(n - 1).ok_or_else(|| format!("curve point {at}: the chapter has {} paragraphs", doc.paragraphs.len()))?.span.0,
+        At::Scene(n) => doc.paragraphs.iter().find(|p| p.scene == n - 1).ok_or_else(|| format!("curve point {at}: the chapter has no scene {n}"))?.span.0,
+    };
+    Ok(map_through(start, transforms) as f64 / post_len)
+}
+
+/// A byte position in the original, carried through each transform rule's edits in turn. A
+/// position inside an edited stretch goes to the stretch's start.
+fn map_through(pos: usize, transforms: &TransformOutput) -> usize {
+    let mut pos = pos as i64;
+    for rule in &transforms.rules {
+        let mut shift = 0i64;
+        let mut inside = None;
+        for e in &rule.edits {
+            let (a, b) = (e.span[0] as i64, e.span[1] as i64);
+            if b <= pos {
+                shift += e.after.len() as i64 - (b - a);
+            } else if a < pos && pos < b {
+                inside = Some(a + shift);
+            }
+        }
+        pos = inside.unwrap_or(pos + shift).max(0);
+    }
+    pos as usize
+}
+
+/// As [`plan`], with the profiles that profile targets name (by name), loaded by the caller.
+pub fn plan_with(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset, profiles: &BTreeMap<String, Profile>) -> Result<Plan, String> {
     preset.validate(true)?;
     let mut cfg = cfg.clone();
     cfg.include_samples = true;
@@ -312,24 +754,142 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
     let mut warnings = Vec::new();
 
     // Freeze the targets against the original.
-    let mut targets = Vec::new();
+    let mut targets: Vec<Resolved> = Vec::new();
+    let odoc = text::parse(src, cfg.quote_style);
+    let config_hash = crate::lexicon::short_hash(&cfg.analysis_key());
     for t in &preset.targets {
+        let what = format!("target '{}' ({})", t.signal, t.stream.as_str());
         let v = values(&report_original, &t.signal, t.stream);
-        let original = location(&report_original, &t.signal, t.stream)
-            .ok_or_else(|| format!("target '{}' ({}): no samples in this chapter", t.signal, t.stream.as_str()))?;
-        let sigma = robust_sigma(&v).ok_or_else(|| format!("target '{}' ({}): the signal does not vary in this chapter", t.signal, t.stream.as_str()))?;
-        let center = original + t.delta * sigma;
+        let original = location(&report_original, &t.signal, t.stream).ok_or_else(|| format!("{what}: no samples in this chapter"))?;
+        let own_sigma = || robust_sigma(&v).ok_or_else(|| format!("{what}: the signal does not vary in this chapter"));
+        let tol_of = |sigma: f64| (t.tolerance * sigma, t.tolerance * sigma);
+        let mut orig_pts: Vec<[f64; 2]> = Vec::new();
+        let untransformed = TransformOutput { text: src.to_string(), rules: Vec::new() };
+        let (delta, sigma, center, curve, envelope, (lo, hi)) = match t.kind {
+            TargetKind::Relative => {
+                let sigma = own_sigma()?;
+                (t.delta, sigma, original + t.delta * sigma, Vec::new(), None, tol_of(sigma))
+            }
+            TargetKind::Profile => {
+                let name = t.profile.clone().unwrap_or_default();
+                let prof = profiles.get(&name).ok_or_else(|| format!("{what}: profile '{name}' is not loaded"))?;
+                if prof.schema != profile::PROFILE_SCHEMA {
+                    return Err(format!("{what}: profile '{name}' has schema '{}', not '{}'; rebuild it", prof.schema, profile::PROFILE_SCHEMA));
+                }
+                if prof.config_hash != config_hash {
+                    return Err(format!("{what}: profile '{name}' was built with configuration {} but this run uses {config_hash}; use the same deck.toml", prof.config_hash));
+                }
+                if crate::catalogue::meta(&t.signal).is_some_and(|m| m.needs == "pos") && prof.pos_model != lex.hashes.pos {
+                    return Err(format!("{what}: profile '{name}' was tagged with a different POS model (or none); rebuild it with this one"));
+                }
+                match &prof.assets {
+                    Some(a) => {
+                        let h = &lex.hashes;
+                        let differ: Vec<&str> = [
+                            ("the pronouncing dictionary", a.cmudict == h.cmudict),
+                            ("the concreteness ratings", a.concreteness == h.concreteness),
+                            ("the pronunciation overrides", a.pronounce == h.pronounce),
+                            ("the project names", a.names == h.names),
+                            ("the stoplist", a.stoplist == h.stoplist),
+                        ]
+                        .into_iter()
+                        .filter(|(_, same)| !same)
+                        .map(|(n, _)| n)
+                        .collect();
+                        if !differ.is_empty() {
+                            return Err(format!("{what}: profile '{name}' was measured with different {}; rebuild it with these", differ.join(", ")));
+                        }
+                    }
+                    None => {
+                        let w = format!("profile '{name}' does not record which dictionaries measured it (an older profile): rebuild it to have that checked");
+                        if !warnings.contains(&w) {
+                            warnings.push(w);
+                        }
+                    }
+                }
+                let st = prof.signals.get(&t.signal).and_then(|m| m.get(t.stream.as_str())).ok_or_else(|| format!("{what}: profile '{name}' has no figures for it"))?;
+                // The chapter's location is the mean of its windows, so the profile's centre is
+                // the mean of its windows too (not the median, which a skewed signal sits apart
+                // from).
+                let center = st.mean.or(st.median).ok_or_else(|| format!("{what}: profile '{name}' has no samples for it"))?;
+                let noise = 1e-9 * center.abs().max(1.0);
+                let psigma = st.mad.map(|m| MAD_SCALE * m).filter(|s| *s > noise).or(st.sd.filter(|s| *s > noise)).ok_or_else(|| format!("{what}: the signal does not vary in profile '{name}'"))?;
+                if !(psigma.is_finite() && psigma > 1e-9 * center.abs().max(1.0)) {
+                    return Err(format!("{what}: the signal does not vary in profile '{name}'"));
+                }
+                // With envelope_weight = 0 the envelope is neither scored nor required.
+                let envelope = (preset.mix.envelope_weight > 0.0).then_some(Envelope { sigma: psigma, p05: st.p05, p95: st.p95, spike_rate: st.spike_rate, ac1: st.ac1 });
+                // The band is the profile's middle half (p25–p75, spec §8.2), stretched to hold
+                // the centre when a skewed signal puts its mean outside it (or its quartiles are
+                // equal, as with a signal that is usually zero).
+                // Each side is at least half the tolerance times the profile's spread, so a centre
+                // stretched to the band's edge still has room on that side.
+                let floor = 0.5 * t.tolerance * psigma;
+                let band = match (st.p25, st.p75) {
+                    (Some(a), Some(b)) if b >= a => ((center - a.min(center)).max(floor), (b.max(center) - center).max(floor)),
+                    _ => tol_of(psigma),
+                };
+                ((center - original) / psigma, psigma, center, Vec::new(), envelope, band)
+            }
+            TargetKind::Curve => {
+                let sigma = own_sigma()?;
+                let mut pts: Vec<[f64; 2]> = Vec::new();
+                for pt in &t.points {
+                    pts.push([at_frac(&pt.at, &odoc, &transforms).map_err(|e| format!("{what}: {e}"))?, original + pt.delta * sigma]);
+                    orig_pts.push([at_frac(&pt.at, &odoc, &untransformed).map_err(|e| format!("{what}: {e}"))?, original + pt.delta * sigma]);
+                }
+                let merged = coalesce(pts, sigma).map_err(|e| format!("{what}: {e}"))?;
+                orig_pts = coalesce(std::mem::take(&mut orig_pts), sigma).map_err(|e| format!("{what}: {e}"))?;
+                (0.0, sigma, original, merged, None, tol_of(sigma))
+            }
+        };
+        if !(sigma.is_finite() && sigma > 0.0) {
+            return Err(format!("{what}: the signal does not vary enough to set a target"));
+        }
+        if !(center.is_finite() && lo.is_finite() && hi.is_finite() && curve.iter().all(|c| c[0].is_finite() && c[1].is_finite())) {
+            return Err(format!("{what}: the target works out to a value that is not a finite number"));
+        }
+        let band = if curve.is_empty() {
+            [center - lo, center + hi]
+        } else {
+            let a = curve.iter().map(|c| c[1]).fold(f64::INFINITY, f64::min);
+            let b = curve.iter().map(|c| c[1]).fold(f64::NEG_INFINITY, f64::max);
+            [a - lo, b + hi]
+        };
         targets.push(Resolved {
             signal: t.signal.clone(),
             stream: t.stream,
-            delta: t.delta,
+            kind: t.kind,
+            delta,
             weight: t.weight,
             tolerance: t.tolerance,
-            sigma: round(sigma),
-            original: round(original),
-            center: round(center),
-            band: [round(center - t.tolerance * sigma), round(center + t.tolerance * sigma)],
+            sigma,
+            original,
+            center,
+            lo,
+            hi,
+            band,
+            profile: t.profile.clone(),
+            curve,
+            envelope,
+            covered: Vec::new(),
+            curve_original: orig_pts,
+            post_dir: 0.0,
         });
+    }
+    // Judged after the transforms: which tenths of the chapter a curve can be measured in, and
+    // which way a profile target still has to move.
+    for t in &mut targets {
+        if t.is_curve() {
+            t.covered = tenths_touched(&report_post, t).unwrap_or_default();
+        }
+        if !t.is_curve() {
+            if let Some(x) = location(&report_post, &t.signal, t.stream) {
+                if outside(x, t) > 0.0 {
+                    t.post_dir = (t.center - x).signum();
+                }
+            }
+        }
     }
     let target_keys: BTreeSet<(String, Stream)> = targets.iter().map(|t| (t.signal.clone(), t.stream)).collect();
     let mut monitors = Vec::new();
@@ -344,19 +904,50 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
             }
         }
     }
-    let met = targets.iter().all(|t| location(&report_post, &t.signal, t.stream).is_some_and(|x| outside(x, t) == 0.0));
+    // The same targets as they apply to the original text, for scoring it.
+    let targets_original: Vec<Resolved> = targets
+        .iter()
+        .map(|t| {
+            let mut o = t.clone();
+            if o.is_curve() {
+                o.curve = o.curve_original.clone();
+                o.covered = tenths_touched(&report_original, &o).unwrap_or_default();
+            }
+            o
+        })
+        .collect();
+    let met = targets.iter().all(|t| target_met(&report_post, t));
 
     // Flag paragraphs.
     let doc = text::parse(&post, cfg.quote_style);
     let m = &preset.mix;
     let np = doc.paragraphs.len();
-    let mut flags: Vec<Vec<(usize, f64)>> = vec![Vec::new(); np];
+    // What each target asks of the paragraphs.
+    let needs: Vec<Need> = targets
+        .iter()
+        .map(|t| match t.kind {
+            TargetKind::Curve if target_met(&report_post, t) => Need::Nothing,
+            TargetKind::Curve => Need::Curve,
+            TargetKind::Relative if t.dir() != 0.0 => Need::Move(t.dir()),
+            TargetKind::Relative => Need::Nothing,
+            TargetKind::Profile if target_met(&report_post, t) => Need::Nothing,
+            TargetKind::Profile if t.post_dir != 0.0 => Need::Move(t.post_dir),
+            // In the band, but its envelope is off: plan for the part that is off.
+            TargetKind::Profile => envelope_need(&report_post, t),
+        })
+        .collect();
+    let curve_bins_post: BTreeMap<usize, Bins> = targets.iter().enumerate().filter(|(_, t)| t.is_curve()).filter_map(|(i, t)| curve_bins(&report_post, t).map(|b| (i, b))).collect();
+    // Candidates for "vary more", by target: (paragraph, distance from the centre in sigmas).
+    let mut vary_pool: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+    let mut tame_pool: BTreeMap<usize, Vec<(usize, f64)>> = BTreeMap::new();
+    // Per paragraph: (target, weighted gap, push: +1 up, -1 down, 0 vary more, 2 even out).
+    let mut flags: Vec<Vec<(usize, f64, i8)>> = vec![Vec::new(); np];
+    let post_len = post.len().max(1) as f64;
     if !met {
         for (ti, t) in targets.iter().enumerate() {
-            if t.delta == 0.0 {
+            if needs[ti] == Need::Nothing {
                 continue;
             }
-            let dir = t.delta.signum();
             for (pi, p) in doc.paragraphs.iter().enumerate() {
                 let words = p.words.1 - p.words.0;
                 let narration = words - p.dialogue_words;
@@ -364,36 +955,107 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
                     continue;
                 }
                 let (v, _) = local(&report_post, &t.signal, t.stream, p.span.0, p.span.1);
-                if let Some(v) = v {
-                    let gap = (t.center - v) * dir / t.sigma;
-                    if gap > t.tolerance {
-                        flags[pi].push((ti, gap * t.weight));
+                let Some(v) = v else { continue };
+                let mid = (p.span.0 + p.span.1) as f64 / 2.0 / post_len;
+                let c = t.center_at(mid);
+                let gap = outside_at(v, c, t);
+                let push = |up: bool| if up { 1 } else { -1 };
+                match needs[ti] {
+                    // A curve is judged by tenths of the chapter: only a paragraph in a tenth that
+                    // is off the curve is flagged, the way its tenth must move, and only if the
+                    // paragraph itself is on the wrong side.
+                    Need::Curve => {
+                        if let Some((up, down)) = curve_bins_post.get(&ti).and_then(|b| curve_push(&report_post, t, b, p.span.0, p.span.1)) {
+                            // A paragraph that straddles stretches can need both ways: say so
+                            // unless one side is minor.
+                            let major = up.max(down);
+                            if up > 0.0 && up >= 0.5 * major {
+                                flags[pi].push((ti, up * t.weight, 1));
+                            }
+                            if down > 0.0 && down >= 0.5 * major {
+                                flags[pi].push((ti, down * t.weight, -1));
+                            }
+                        }
                     }
+                    Need::Move(d) if gap > 0.0 && (c - v) * d > 0.0 => flags[pi].push((ti, gap * t.weight, push(d > 0.0))),
+                    // Too even: the paragraphs sitting in the band are candidates to vary; the most
+                    // even of them are chosen below.
+                    Need::Vary if gap == 0.0 => {
+                        // The flattest paragraphs first: the smallest spread of their own samples.
+                        let own = sample_values(&report_post, t, p.span.0, p.span.1);
+                        let flat = if own.len() >= 2 { robust_sigma(&own).unwrap_or(0.0) / t.sigma } else { (v - c).abs() / t.sigma };
+                        vary_pool.entry(ti).or_default().push((pi, flat));
+                    }
+                    // Too spiky: the paragraphs beyond the profile's usual range come back.
+                    Need::Tame => {
+                        // Any of the paragraph's own samples beyond the profile's usual range, not just
+                        // its average: a paragraph can swing both ways and average out.
+                        let env = t.envelope.as_ref().expect("profile targets have an envelope to tame");
+                        let (lo, hi) = (env.p05.unwrap_or(t.center - 2.0 * t.sigma), env.p95.unwrap_or(t.center + 2.0 * t.sigma));
+                        let own = sample_values(&report_post, t, p.span.0, p.span.1);
+                        let below: f64 = own.iter().filter(|&&x| x < lo).map(|x| (lo - x) / t.sigma).sum();
+                        let above: f64 = own.iter().filter(|&&x| x > hi).map(|x| (x - hi) / t.sigma).sum();
+                        if below > 0.0 || above > 0.0 {
+                            flags[pi].push((ti, below.max(above) * t.weight, if below > above { 1 } else { -1 }));
+                        } else if let Some(sp) = (own.len() >= 2).then(|| robust_sigma(&own)).flatten() {
+                            // Wide, but no single value beyond the usual range: the most spread
+                            // paragraphs are candidates (used below only if nothing is beyond it),
+                            // asked to even out.
+                            tame_pool.entry(ti).or_default().push((pi, sp / t.sigma));
+                        }
+                    }
+                    _ => {}
                 }
             }
+        }
+    }
+
+    // "Vary more" goes to at most VARY_SHARE of the candidates, the most even first, spread
+    // through the chapter rather than rewriting all of it.
+    // "Vary more" goes to the flattest paragraphs, "even out" to the most spread; at most
+    // VARY_SHARE of the candidates (at least one), spread through the chapter.
+    for (pools, push, flattest) in [(vary_pool, 0i8, true), (tame_pool, 2i8, false)] {
+        for (ti, pool) in pools {
+            let t = &targets[ti];
+            if push == 2 && flags.iter().flatten().any(|f| f.0 == ti) {
+                continue;
+            }
+            for pi in pick_spread(pool, flattest) {
+                flags[pi].push((ti, 0.5 * t.weight, push));
+            }
+        }
+    }
+    for (ti, t) in targets.iter().enumerate() {
+        if !met && !target_met(&report_post, t) && !flags.iter().flatten().any(|f| f.0 == ti) {
+            warnings.push(format!("{} ({}) is not met, but no paragraph is clearly the place to change it; nothing is sent for it", label(&t.signal), t.stream.as_str()));
         }
     }
 
     // Islands: contiguous runs of flagged paragraphs within a scene; whole scenes in full scope.
     let mut islands: Vec<Island> = Vec::new();
     let para_words = |pi: usize| doc.paragraphs[pi].words.1 - doc.paragraphs[pi].words.0;
-    let mk = |paras: [usize; 2], full: bool, flags: &Vec<Vec<(usize, f64)>>| -> Island {
+    let mk = |paras: [usize; 2], full: bool, flags: &Vec<Vec<(usize, f64, i8)>>| -> Island {
         let mut tset = BTreeSet::new();
         let mut score = 0.0;
-        let mut by_target: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut by_target: BTreeMap<(usize, i8), Vec<usize>> = BTreeMap::new();
         for (pi, flagged) in flags.iter().enumerate().take(paras[1] + 1).skip(paras[0]) {
-            for &(ti, g) in flagged {
+            for &(ti, g, up) in flagged {
                 tset.insert(ti);
                 score += g;
-                by_target.entry(ti).or_default().push(pi);
+                by_target.entry((ti, up)).or_default().push(pi);
             }
         }
         let notes = by_target
             .iter()
-            .map(|(&ti, ps)| {
+            .map(|(&(ti, up), ps)| {
                 let t = &targets[ti];
                 let stream = if t.stream == Stream::All { String::new() } else { format!(" in the {}", t.stream.as_str()) };
-                format!("{}: {}{stream} is {}", para_ranges(ps), label(&t.signal), if t.delta > 0.0 { "low" } else { "high" })
+                format!("{}: {}{stream} is {}", para_ranges(ps), label(&t.signal), match up {
+                    1 => "low",
+                    -1 => "high",
+                    2 => "too uneven",
+                    _ => "too even",
+                })
             })
             .collect();
         Island {
@@ -419,7 +1081,9 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
             if flagged == 0 {
                 continue;
             }
-            let full = m.scope == Scope::Full || flagged as f64 > m.auto_full_frac * total as f64;
+            // "Vary more" alone never sends a whole scene: it is spread out on purpose.
+            let directed: usize = ps.iter().filter(|&&i| flags[i].iter().any(|f| f.2 == 1 || f.2 == -1)).map(|&i| para_words(i)).sum();
+            let full = m.scope == Scope::Full || directed as f64 > m.auto_full_frac * total as f64;
             if full {
                 // Chunks of about chunk_words, at paragraph boundaries.
                 let mut start = ps[0];
@@ -460,7 +1124,7 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
     let mut dropped = Vec::new();
     if m.max_islands > 0 && islands.len() > m.max_islands {
         let mut order: Vec<usize> = (0..islands.len()).collect();
-        order.sort_by(|&a, &b| islands[b].score.partial_cmp(&islands[a].score).unwrap().then(a.cmp(&b)));
+        order.sort_by(|&a, &b| islands[b].score.total_cmp(&islands[a].score).then(a.cmp(&b)));
         dropped = order[m.max_islands..].to_vec();
         dropped.sort();
     }
@@ -519,20 +1183,48 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
 
     // The brief.
     let mut brief = String::new();
-    for t in &targets {
-        if t.delta == 0.0 {
-            continue;
+    for (ti, t) in targets.iter().enumerate() {
+        let stream = if t.stream == Stream::All { String::new() } else { format!(" (in the {})", t.stream.as_str()) };
+        let pushes: BTreeSet<i8> = flags.iter().flatten().filter(|f| f.0 == ti).map(|f| f.2).collect();
+        match needs[ti] {
+            Need::Nothing => continue,
+            Need::Curve => {
+                // Only the directions some flagged paragraph needs.
+                if pushes.is_empty() {
+                    continue;
+                }
+                brief.push_str(&format!("- {} varies along the chapter{stream}, so the direction depends on the passage (see where the gaps are):\n", label(&t.signal)));
+                for up in pushes.into_iter().rev() {
+                    brief.push_str(&format!("  - where it is marked {}: {}\n", if up > 0 { "low" } else { "high" }, advice(&t.signal, up > 0)));
+                }
+                continue;
+            }
+            Need::Vary => {
+                brief.push_str(&format!("- {} is too even{stream}: let it vary more from passage to passage, some higher and some lower, as in the reference prose. Where it is marked too even, change it in whichever direction suits the passage.\n", label(&t.signal)));
+                continue;
+            }
+            Need::Tame => {
+                if pushes.is_empty() {
+                    continue;
+                }
+                brief.push_str(&format!("- {} swings too far in places{stream}: bring the most extreme passages back towards the usual range.\n", label(&t.signal)));
+                for up in pushes.into_iter().rev() {
+                    if up == 2 {
+                        brief.push_str("  - where it is marked too uneven: make it steadier within the passage, nearer its middle.\n");
+                    } else {
+                        brief.push_str(&format!("  - where it is marked {}: {}\n", if up > 0 { "low" } else { "high" }, advice(&t.signal, up > 0)));
+                    }
+                }
+                continue;
+            }
+            Need::Move(_) => {}
         }
         let now = location(&report_post, &t.signal, t.stream).unwrap_or(t.original);
-        let stream = if t.stream == Stream::All { String::new() } else { format!(" (in the {})", t.stream.as_str()) };
-        brief.push_str(&format!(
-            "- {}{} Measured: {} averages about {} now; aim for about {}.\n",
-            advice(&t.signal, t.delta > 0.0),
-            stream,
-            label(&t.signal),
-            fmt_num(now),
-            fmt_num(t.center)
-        ));
+        let aim = if t.kind == TargetKind::Profile { format!("aim for about {} (the profile's typical value)", fmt_num(t.center)) } else { format!("aim for about {}", fmt_num(t.center)) };
+        brief.push_str(&format!("- {}{} Measured: {} averages about {} now; {aim}.\n", advice(&t.signal, t.dir() > 0.0), stream, label(&t.signal), fmt_num(now)));
+    }
+    if targets.iter().any(|t| t.envelope.is_some()) {
+        brief.push_str("- Keep the natural variation: do not even everything out to the average; strong passages may stay strong.\n");
     }
     if targets.iter().any(|t| t.signal.starts_with("sound.") || t.signal.starts_with("word.")) {
         warnings.push("sound and word-weight targets are hard for a model to hit by instruction; expect more reverts".into());
@@ -545,6 +1237,7 @@ pub fn plan(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset) -> Result<P
         report_original,
         report_post,
         targets,
+        targets_original,
         monitors,
         met,
         doc,
@@ -626,7 +1319,7 @@ impl Plan {
         let notes: Vec<&String> = b.islands.iter().flat_map(|&i| self.islands[i].notes.iter()).collect();
         if !notes.is_empty() {
             u.push_str("Where the gaps are:\n");
-            for n in notes.iter().take(40) {
+            for n in &notes {
                 u.push_str(&format!("- {n}\n"));
             }
             u.push('\n');
@@ -751,7 +1444,7 @@ pub fn parse_reply(reply: &str, expected: &[usize]) -> (BTreeMap<usize, String>,
 /// Replacement paragraphs for one island, by 0-based paragraph index.
 pub type Rewrite = BTreeMap<usize, String>;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct IslandFate {
     pub island: usize,
     pub paras: [usize; 2],
@@ -805,6 +1498,99 @@ impl Plan {
         (out, spans)
     }
 
+    /// Which targets a repair round has nothing left to do for, with these rewrites in place: met,
+    /// or pushed past their band so the planned direction is now the wrong one.
+    pub fn targets_met_with(&self, lex: &Lexicon, chosen: &BTreeMap<usize, Rewrite>) -> Vec<bool> {
+        let (text, _) = self.assemble(chosen);
+        let r = self.framed(&self.analyze_text(&text, lex), chosen);
+        self.targets
+            .iter()
+            .map(|t| {
+                if target_met(&r, t) {
+                    return true;
+                }
+                // A target the brief asked to move that is now in its band (left unmet only by
+                // its envelope) or past it: retrying with that brief cannot help, so it counts as
+                // done here.
+                let planned = t.dir();
+                match location(&r, &t.signal, t.stream) {
+                    Some(x) if !t.is_curve() && planned != 0.0 => outside(x, t) == 0.0 || (t.center - x).signum() != planned,
+                    _ => false,
+                }
+            })
+            .collect()
+    }
+
+    /// A report on an assembled text with its samples placed back where they sit in the
+    /// transformed text. Each paragraph maps to itself: an unchanged one is shifted back exactly
+    /// by however much the paragraphs before it grew or shrank, and only a rewritten one is
+    /// scaled onto its original span. A curve's tenths and anchors then stay put when an earlier
+    /// paragraph changes length, and only a real loss of measurements counts as one.
+    fn framed(&self, r: &Report, chosen: &BTreeMap<usize, Rewrite>) -> Report {
+        let mut repl: BTreeMap<usize, usize> = BTreeMap::new();
+        for rw in chosen.values() {
+            for (pi, t) in rw {
+                repl.insert(*pi, t.len());
+            }
+        }
+        // (new span, old span) per paragraph, in order; the text between paragraphs is unchanged.
+        let mut segs: Vec<([usize; 2], [usize; 2])> = Vec::with_capacity(self.doc.paragraphs.len());
+        let mut shift: i64 = 0;
+        for (pi, p) in self.doc.paragraphs.iter().enumerate() {
+            let (a, b) = p.span;
+            let na = (a as i64 + shift) as usize;
+            let nb = na + repl.get(&pi).copied().unwrap_or(b - a);
+            shift += nb as i64 - na as i64 - (b - a) as i64;
+            segs.push(([na, nb], [a, b]));
+        }
+        let map = |pos: usize| -> usize {
+            // The last paragraph starting at or before pos.
+            let i = segs.partition_point(|(n, _)| n[0] <= pos);
+            if i == 0 {
+                return pos;
+            }
+            let (n, o) = segs[i - 1];
+            if pos < n[1] {
+                let (len_n, len_o) = (n[1] - n[0], o[1] - o[0]);
+                if len_n == len_o {
+                    return o[0] + (pos - n[0]);
+                }
+                return o[0] + ((pos - n[0]) as u128 * len_o as u128 / len_n.max(1) as u128) as usize;
+            }
+            // Between paragraphs (or after the last): unchanged text, shifted back exactly.
+            o[1] + (pos - n[1])
+        };
+        let mut out = r.clone();
+        for sig in out.signals.values_mut() {
+            for series in sig.streams.values_mut() {
+                for smp in &mut series.samples {
+                    smp.span = [map(smp.span[0]), map(smp.span[1])];
+                }
+            }
+        }
+        out.document.bytes = self.post.len();
+        out
+    }
+
+    /// A measurement a rewrite took away: a target signal with no samples left, or a stretch of a
+    /// curve that had samples and has none. Both reports framed.
+    fn lost_measurement(&self, before: &Report, after: &Report) -> Option<String> {
+        for t in &self.targets {
+            if location(before, &t.signal, t.stream).is_some() && location(after, &t.signal, t.stream).is_none() {
+                return Some(format!("removed every {} measurement", label(&t.signal)));
+            }
+            if t.is_curve() {
+                // Measured from the transformed chapter's coverage, by span overlap.
+                if let Some(b1) = tenths_touched(after, t) {
+                    if t.covered.iter().zip(&b1).any(|(x, y)| *x && !y) {
+                        return Some(format!("removed every {} measurement in a stretch of the chapter", label(&t.signal)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn analyze_text(&self, text: &str, lex: &Lexicon) -> Report {
         analyze(text, lex, &self.cfg).expect("configuration validated in plan")
     }
@@ -822,12 +1608,12 @@ impl Plan {
     }
 
     fn objective_of(&self, report: &Report, chosen: &BTreeMap<usize, Rewrite>) -> Objective {
-        objective(report, &self.targets, self.edit_cost(chosen), self.preset.mix.edit_cost_weight)
+        objective(report, &self.targets, self.edit_cost(chosen), &self.preset.mix)
     }
 
     /// The objective of the post-transform text (nothing rewritten).
     pub fn baseline_objective(&self) -> Objective {
-        objective(&self.report_post, &self.targets, 0.0, self.preset.mix.edit_cost_weight)
+        objective(&self.report_post, &self.targets, 0.0, &self.preset.mix)
     }
 
     /// The score gate. `kept` is already accepted; `candidates` are new rewrites. Returns the
@@ -842,7 +1628,10 @@ impl Plan {
         let m = &self.preset.mix;
         let (base_text, base_spans) = self.assemble(kept);
         let base_report = self.analyze_text(&base_text, lex);
-        let base_obj = self.objective_of(&base_report, kept);
+        // Scores use measurements placed back in the transformed chapter (see `framed`); local
+        // comparisons use the texts' own coordinates.
+        let base_f = self.framed(&base_report, kept);
+        let base_obj = self.objective_of(&base_f, kept);
         let mut fates = Vec::new();
         let mut passed: Vec<(usize, f64)> = Vec::new(); // (island, objective delta)
         // Candidates after paragraph-level restores (see below).
@@ -926,6 +1715,10 @@ impl Plan {
                 fate.reasons.push(format!("length changed to {:.0}% of the original (allowed {:.0}–{:.0}%)", ratio * 100.0, m.length_ratio[0] * 100.0, m.length_ratio[1] * 100.0));
             }
             let report = self.analyze_text(&text, lex);
+            let report_f = self.framed(&report, &trial);
+            if let Some(lost) = self.lost_measurement(&base_f, &report_f) {
+                fate.reasons.push(lost);
+            }
             // Target movement.
             let mut moved_right = false;
             for &ti in &isl.targets {
@@ -933,8 +1726,27 @@ impl Plan {
                 let (before, _) = local(&base_report, &t.signal, t.stream, oa, ob);
                 let (after, _) = local(&report, &t.signal, t.stream, na, nb);
                 fate.moves.insert(format!("{}@{}", t.signal, t.stream.as_str()), [before.map(round), after.map(round)]);
+                // A curve can want both directions inside one island, and a profile's envelope
+                // has none: these moved the right way if the chapter is now closer to them.
+                // A target the kept chapter already meets only has to stay met.
+                if target_met(&base_f, t) {
+                    if !target_met(&report_f, t) {
+                        fate.reasons.push(format!("{} no longer meets its target", label(&t.signal)));
+                    }
+                    continue;
+                }
+                if t.loss_based() {
+                    let (lb, la) = (shaped_loss(&base_f, t, m), shaped_loss(&report_f, t, m));
+                    if la < lb - 1e-12 {
+                        moved_right = true;
+                    } else if la > lb + 1e-12 {
+                        fate.reasons.push(format!("moved {} further from its {}", label(&t.signal), if t.is_curve() { "curve" } else { "profile" }));
+                    }
+                    continue;
+                }
                 if let (Some(b), Some(a)) = (before, after) {
-                    let dir = t.delta.signum();
+                    // Towards the band from where the kept chapter is now.
+                    let dir = location(&base_f, &t.signal, t.stream).map_or(t.dir(), |x| (t.center - x).signum());
                     if (a - b) * dir > 1e-9 {
                         moved_right = true;
                     }
@@ -944,10 +1756,11 @@ impl Plan {
                 }
                 // Overshoot: the chapter value crosses the far edge of the band (judged on the
                 // chapter, since a short island can legitimately run past the band locally).
-                let dir = t.delta.signum();
-                let (cb, ca) = (location(&base_report, &t.signal, t.stream), location(&report, &t.signal, t.stream));
+                let (cb, ca) = (location(&base_f, &t.signal, t.stream), location(&report_f, &t.signal, t.stream));
                 if let (Some(cb), Some(ca)) = (cb, ca) {
-                    let beyond = |x: f64| (x - t.center) * dir > t.tolerance * t.sigma + 1e-12;
+                    let dir = (t.center - cb).signum();
+                    let edge = if dir > 0.0 { t.hi } else { t.lo };
+                    let beyond = |x: f64| (x - t.center) * dir > edge && outside(x, t) > 0.0;
                     if beyond(ca) && !beyond(cb) {
                         fate.reasons.push(format!("overshot the {} band", label(&t.signal)));
                     }
@@ -972,7 +1785,7 @@ impl Plan {
                 }
             }
             // Objective.
-            let obj = self.objective_of(&report, &trial);
+            let obj = self.objective_of(&report_f, &trial);
             if obj.total > base_obj.total + 1e-12 {
                 fate.reasons.push(format!("raised the objective ({:.4} → {:.4})", base_obj.total, obj.total));
             }
@@ -991,22 +1804,34 @@ impl Plan {
         // Never worse than the post-transform text, nor than what earlier rounds already kept.
         let floor = self.baseline_objective().total.min(base_obj.total);
         let mut order = passed.clone();
-        order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
-        // Islands that each stay inside a band can still carry the chapter past it together.
+        order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        // Islands that each stay inside a band can still carry the chapter past it together, and
+        // islands that each bring a curve or profile closer can together take it further away.
         let overshoots = |r: &Report| {
             self.targets.iter().any(|t| {
-                let dir = t.delta.signum();
-                let beyond = |x: f64| (x - t.center) * dir > t.tolerance * t.sigma + 1e-12;
-                match (location(&base_report, &t.signal, t.stream), location(r, &t.signal, t.stream)) {
-                    (Some(b), Some(a)) => beyond(a) && !beyond(b),
-                    _ => false,
+                if t.loss_based() {
+                    // A target already met only counts if it stops being met; small wobbles in a
+                    // met envelope are not a reason to throw the mix away.
+                    if target_met(&base_f, t) {
+                        return !target_met(r, t);
+                    }
+                    return shaped_loss(r, t, m) > shaped_loss(&base_f, t, m) + 1e-12;
                 }
-            })
+                let (Some(b), Some(a)) = (location(&base_f, &t.signal, t.stream), location(r, &t.signal, t.stream)) else { return false };
+                // In the band before: it must stay in.
+                if outside(b, t) == 0.0 {
+                    return outside(a, t) > 0.0;
+                }
+                let dir = (t.center - b).signum();
+                let edge = if dir > 0.0 { t.hi } else { t.lo };
+                let beyond = |x: f64| (x - t.center) * dir > edge && outside(x, t) > 0.0;
+                beyond(a) && !beyond(b)
+            }) || self.lost_measurement(&base_f, r).is_some()
         };
         let mut oi = 0;
         loop {
             let (t, _) = self.assemble(&accepted);
-            let r = self.analyze_text(&t, lex);
+            let r = self.framed(&self.analyze_text(&t, lex), &accepted);
             let obj = self.objective_of(&r, &accepted);
             let over = overshoots(&r);
             if (obj.total <= floor + 1e-12 && !over) || oi >= order.len() {
@@ -1014,7 +1839,7 @@ impl Plan {
                     // Kept islands from an earlier round push it over: drop everything.
                     for f in fates.iter_mut().filter(|f| f.fate == "kept") {
                         f.fate = "reverted".into();
-                        f.reasons.push(if over { "together with the other kept islands it overshot a target band".into() } else { "the combined result scored worse than the transformed text".into() });
+                        f.reasons.push(if over { "together with the other kept islands it overshot a target band or moved a curve or profile target away".into() } else { "the combined result scored worse than the transformed text".into() });
                     }
                     accepted = kept.clone();
                 }
@@ -1025,7 +1850,7 @@ impl Plan {
             accepted.remove(&worst);
             if let Some(f) = fates.iter_mut().find(|f| f.island == worst) {
                 f.fate = "reverted".into();
-                f.reasons.push(if over { "reverted so the combined chapter does not overshoot a target band".into() } else { "reverted so the combined chapter does not score worse than the transformed text".into() });
+                f.reasons.push(if over { "reverted so the combined chapter does not overshoot a target band or move a curve or profile target away".into() } else { "reverted so the combined chapter does not score worse than the transformed text".into() });
             }
         }
         (accepted, fates)
@@ -1044,8 +1869,9 @@ impl Plan {
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
         let new_n = norm(new);
         let old_n = norm(old);
-        // An unchanged paragraph passes every check (the chapter may legitimately repeat one).
-        if new_n == old_n {
+        // A paragraph returned exactly as it was passes every check (the chapter may legitimately
+        // repeat one). Anything else, even only re-spaced, re-cased or split, is checked in full.
+        if new.trim() == old.trim() {
             return;
         }
         for (qi, _) in self.doc.paragraphs.iter().enumerate() {
@@ -1275,6 +2101,9 @@ pub struct CallLog {
 pub struct TargetReport {
     pub signal: String,
     pub stream: Stream,
+    pub kind: TargetKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub delta: f64,
     pub band: [f64; 2],
     pub original: Option<f64>,
@@ -1282,6 +2111,9 @@ pub struct TargetReport {
     #[serde(rename = "final")]
     pub final_: Option<f64>,
     pub met: bool,
+    /// Profile targets: envelope loss after the transforms and at the end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1362,7 +2194,7 @@ impl Plan {
     /// the final objective uses the same edit cost as the gate.
     pub fn report(&self, lex: &Lexicon, accepted: &BTreeMap<usize, Rewrite>, fates: Vec<IslandFate>, calls: Vec<CallLog>, dry_run: bool) -> MixReport {
         let (final_text, spans) = self.assemble(accepted);
-        let final_report = self.analyze_text(&final_text, lex);
+        let final_report = self.framed(&self.analyze_text(&final_text, lex), accepted);
         let mut actual = Usage::default();
         // Failed calls count too when they were (or may have been) billed.
         for c in &calls {
@@ -1399,12 +2231,15 @@ impl Plan {
                 TargetReport {
                     signal: t.signal.clone(),
                     stream: t.stream,
-                    delta: t.delta,
-                    band: t.band,
-                    original: Some(t.original),
+                    kind: t.kind,
+                    profile: t.profile.clone(),
+                    delta: round(t.delta),
+                    band: [round(t.band[0]), round(t.band[1])],
+                    original: Some(round(t.original)),
                     post_transform: location(&self.report_post, &t.signal, t.stream).map(round),
                     final_: f.map(round),
-                    met: f.is_some_and(|x| outside(x, t) == 0.0),
+                    met: target_met(&final_report, t),
+                    envelope: t.envelope.as_ref().map(|_| [round(envelope_loss(&self.report_post, t)), round(envelope_loss(&final_report, t))]),
                 }
             })
             .collect();
@@ -1430,7 +2265,7 @@ impl Plan {
         }
         islands.sort_by_key(|f| f.island);
         let mut objectives = BTreeMap::new();
-        objectives.insert("original", objective_fn(&self.report_original, &self.targets, self.preset.mix.edit_cost_weight));
+        objectives.insert("original", objective(&self.report_original, &self.targets_original, 0.0, &self.preset.mix));
         objectives.insert("post_transform", self.baseline_objective());
         objectives.insert("final", self.objective_of(&final_report, accepted));
         let mut signals = BTreeMap::new();
@@ -1469,10 +2304,6 @@ impl Plan {
             signals,
         }
     }
-}
-
-fn objective_fn(r: &Report, targets: &[Resolved], lambda: f64) -> Objective {
-    objective(r, targets, 0.0, lambda)
 }
 
 #[cfg(test)]

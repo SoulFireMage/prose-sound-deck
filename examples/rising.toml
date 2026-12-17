@@ -1,0 +1,15 @@
+# A curve target: shorter, calmer sentences at the start, building to longer, more driven ones
+# two thirds of the way in, then easing back by the end. Use with:
+#   deck mix chapter.md --curve examples/rising.toml --provider anthropic --dry-run
+# `at` is start, end, a paragraph (¶12), the start of a scene ("scene 2") or a fraction of the
+# chapter (0.7); `delta` is in robust deviations of this chapter, interpolated in between.
+
+[[target]]
+signal = "sentence.length"
+kind = "curve"
+tolerance = 0.5
+points = [
+    { at = "start", delta = -0.5 },
+    { at = "0.7", delta = 1.0 },
+    { at = "end", delta = 0.0 },
+]

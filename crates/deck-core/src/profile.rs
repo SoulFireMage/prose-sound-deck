@@ -50,6 +50,10 @@ pub struct Profile {
     /// profiles, which predate the check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pos_model: Option<String>,
+    /// Hashes of the dictionaries that measured the chapters. Mixing towards the profile with
+    /// different ones is refused. Absent in older profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<crate::lexicon::AssetHashes>,
     pub chapters: Vec<ChapterInfo>,
     /// signal id → stream → statistics
     pub signals: BTreeMap<String, BTreeMap<String, Stat>>,
@@ -109,7 +113,7 @@ pub fn disjoint(samples: &[Sample]) -> Vec<&Sample> {
 }
 
 /// Lag-1 autocorrelation over the given (non-overlapping) window sequences, using their own mean.
-fn ac1(seqs: &[Vec<&Sample>]) -> Option<f64> {
+pub(crate) fn ac1(seqs: &[Vec<&Sample>]) -> Option<f64> {
     let vals: Vec<f64> = seqs.iter().flatten().filter_map(|s| s.value).collect();
     if vals.is_empty() {
         return None;
@@ -134,14 +138,16 @@ fn ac1(seqs: &[Vec<&Sample>]) -> Option<f64> {
             }
         }
     }
-    if pairs < 3 || den == 0.0 {
+    // Floating-point noise from identical values is not variation.
+    let noise = (1e-9 * mean.abs().max(1.0)).powi(2) * vals.len() as f64;
+    if pairs < 3 || den <= noise {
         None
     } else {
         Some(round(num / den))
     }
 }
 
-fn spike_rate(seqs: &[Vec<&Sample>], lo: f64, hi: f64) -> Option<f64> {
+pub(crate) fn spike_rate(seqs: &[Vec<&Sample>], lo: f64, hi: f64) -> Option<f64> {
     let vals: Vec<f64> = seqs.iter().flatten().filter_map(|s| s.value).collect();
     if vals.is_empty() {
         return None;
@@ -205,6 +211,9 @@ pub fn build(name: &str, chapters: &[(String, &Report)]) -> Result<Profile, Stri
         if r.version.assets.pos != first.1.version.assets.pos {
             return Err(format!("chapter '{n}' was tagged with a different POS model from '{}'", first.0));
         }
+        if r.version.assets != first.1.version.assets {
+            return Err(format!("chapter '{n}' was measured with different dictionaries from '{}'", first.0));
+        }
     }
     let mut signals: BTreeMap<String, BTreeMap<String, Stat>> = BTreeMap::new();
     for (id, sig) in &first.1.signals {
@@ -225,6 +234,7 @@ pub fn build(name: &str, chapters: &[(String, &Report)]) -> Result<Profile, Stri
         engine: env!("CARGO_PKG_VERSION").into(),
         config_hash: hash.clone(),
         pos_model: first.1.version.assets.pos.clone(),
+        assets: Some(first.1.version.assets.clone()),
         chapters: chapters.iter().map(|(n, r)| ChapterInfo { name: n.clone(), words: r.document.words }).collect(),
         signals,
         correlations: correlations(chapters),

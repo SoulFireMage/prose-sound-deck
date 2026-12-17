@@ -304,3 +304,346 @@ fn a_partly_priced_run_has_an_unknown_total() {
     let partial = p.report(&mini(), &BTreeMap::new(), Vec::new(), vec![call(Some(0.01)), call(None)], false);
     assert_eq!(partial.actual.cost, None, "an unpriced billed call makes the total unknown");
 }
+
+/// A profile of long-sentenced prose, built with the default configuration.
+fn long_profile() -> crate::profile::Profile {
+    let lex = mini();
+    let mut cfg = Config::default();
+    cfg.include_samples = true;
+    let long = "He waited by the old stone gate for a long time, watching the road and thinking about the long winter that was coming down the valley. She stood at the window of the cold room for most of the night, listening to the storm and wondering whether anyone would come for them at all.\n\n".repeat(6);
+    let r = crate::analyze(&long, &lex, &cfg).unwrap();
+    crate::profile::build("long", &[("a".into(), &r)]).unwrap()
+}
+
+fn profile_preset() -> Preset {
+    let mut p = preset(0.0);
+    p.targets = vec![Target { signal: "sentence.length".into(), kind: TargetKind::Profile, profile: Some("long".into()), ..Target::default() }];
+    p
+}
+
+#[test]
+fn a_profile_target_aims_at_the_profile_and_keeps_its_envelope() {
+    let lex = mini();
+    let profiles: BTreeMap<String, Profile> = [("long".to_string(), long_profile())].into();
+    let p = plan_with(CHAPTER, &lex, &Config::default(), &profile_preset(), &profiles).unwrap();
+    let t = &p.targets[0];
+    // The profile's sentences are longer than this chapter's: the target pushes up.
+    assert!(t.delta > 0.0 && t.center > t.original, "{t:?}");
+    // The centre is the profile's mean of windows, like the chapter's own location.
+    assert_eq!(t.center, profiles["long"].signals["sentence.length"]["all"].mean.unwrap());
+    assert!(t.envelope.is_some());
+    // Every paragraph is shorter-sentenced than the profile, so each is flagged as low, and the
+    // brief names the profile.
+    let notes: Vec<&String> = p.islands.iter().flat_map(|i| &i.notes).collect();
+    assert!(notes.iter().any(|n| n.contains("¶1") && n.ends_with("is low")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.ends_with("is high")), "{notes:?}");
+    assert!(p.brief.contains("the profile's typical value") && p.brief.contains("natural variation"), "{}", p.brief);
+    let report = p.report(&lex, &BTreeMap::new(), Vec::new(), Vec::new(), true);
+    assert!(report.targets[0].envelope.is_some());
+    assert!(report.objective["post_transform"].envelope >= 0.0);
+    // The profile must be loaded, and built with the same configuration.
+    assert!(plan(CHAPTER, &lex, &Config::default(), &profile_preset()).err().unwrap().contains("not loaded"));
+    let other = Config { window_words: 6, ..Config::default() };
+    assert!(plan_with(CHAPTER, &lex, &other, &profile_preset(), &profiles).err().unwrap().contains("configuration"));
+}
+
+fn curve_preset(points: &[(&str, f64)]) -> Preset {
+    let mut p = preset(0.0);
+    p.targets = vec![Target {
+        signal: "sentence.length".into(),
+        kind: TargetKind::Curve,
+        points: points.iter().map(|(at, d)| crate::preset::CurvePoint { at: at.to_string(), delta: *d }).collect(),
+        ..Target::default()
+    }];
+    p
+}
+
+#[test]
+fn a_curve_asks_for_different_moves_along_the_chapter() {
+    // Longer sentences at the start, shorter at the end.
+    let p = plan(CHAPTER, &mini(), &Config::default(), &curve_preset(&[("start", 2.0), ("end", -2.0)])).unwrap();
+    let t = &p.targets[0];
+    assert!(t.is_curve() && t.delta == 0.0);
+    assert!(t.center_at(0.0) > t.original && t.center_at(1.0) < t.original);
+    assert!((t.center_at(0.5) - t.original).abs() < 1e-6);
+    // The short first paragraph is too low; the long last one too high.
+    let notes: Vec<&String> = p.islands.iter().flat_map(|i| &i.notes).collect();
+    assert!(notes.iter().any(|n| n.starts_with("¶1:") && n.ends_with("is low")), "{notes:?}");
+    // (A long sentence now counts in every stretch it covers, so the short middle paragraph sits
+    // above the falling curve too and may join the run.)
+    assert!(notes.iter().any(|n| (n.contains("¶4") || n.contains("–4")) && n.ends_with("is high")), "{notes:?}");
+    assert!(p.brief.contains("varies along the chapter") && p.brief.contains("Lengthen") && p.brief.contains("Shorten"), "{}", p.brief);
+    assert!(!p.met);
+    // A flat curve at the chapter's own level is judged stretch by stretch, so this chapter's
+    // swings between short and long paragraphs still miss it.
+    let flat = plan(CHAPTER, &mini(), &Config::default(), &curve_preset(&[("start", 0.0)])).unwrap();
+    assert!(target_loss(&flat.report_post, &flat.targets[0]).is_some_and(|l| l > 0.0));
+}
+
+#[test]
+fn curve_points_resolve_by_paragraph_and_scene() {
+    let src = "One two three four five six. Seven eight nine ten.\n\nEleven twelve thirteen fourteen fifteen.\n\n* * *\n\nSixteen seventeen eighteen nineteen twenty.\n";
+    let doc = text::parse(src, crate::text::QuoteStyle::Double);
+    let none = TransformOutput { text: src.to_string(), rules: Vec::new() };
+    let f2 = at_frac("¶2", &doc, &none).unwrap();
+    let s2 = at_frac("scene 2", &doc, &none).unwrap();
+    assert!(0.0 < f2 && f2 < s2 && s2 < 1.0, "{f2} {s2}");
+    assert!(at_frac("¶9", &doc, &none).unwrap_err().contains("paragraphs"));
+    assert!(at_frac("scene 5", &doc, &none).unwrap_err().contains("scene 5"));
+    // A transform that shortens the first paragraph carries scene 2's point with it.
+    let cut = src.replacen("One two three four five six. ", "", 1);
+    let shortened = TransformOutput {
+        text: cut.clone(),
+        rules: vec![crate::transform::RuleLog {
+            rule: "test",
+            applied: 1,
+            edits: vec![crate::transform::Edit { rule: "test", span: [0, 29], before: src[..29].to_string(), after: String::new() }],
+            skipped: Vec::new(),
+        }],
+    };
+    let s2_after = at_frac("scene 2", &doc, &shortened).unwrap();
+    let scene2_start = cut.find("Sixteen").unwrap() as f64 / cut.len() as f64;
+    assert!((s2_after - scene2_start).abs() < 1e-9, "{s2_after} {scene2_start}");
+    // A position inside an edited stretch goes to its start.
+    assert_eq!(map_through(10, &shortened), 0);
+}
+
+#[test]
+fn curve_points_at_the_same_place_must_agree() {
+    let e = plan(CHAPTER, &mini(), &Config::default(), &curve_preset(&[("start", -1.0), ("0", 1.0)])).err().unwrap();
+    assert!(e.contains("same place"), "{e}");
+    assert!(plan(CHAPTER, &mini(), &Config::default(), &curve_preset(&[("start", 1.0), ("0", 1.0), ("end", 0.0)])).is_ok());
+}
+
+/// A profile whose sentences vary a lot, around about 15 words.
+fn varied_profile() -> crate::profile::Profile {
+    let lex = mini();
+    let mut cfg = Config::default();
+    cfg.include_samples = true;
+    let mut text = String::new();
+    for i in 0..30 {
+        let n = if i % 2 == 0 { 6 } else { 24 };
+        let words: Vec<&str> = std::iter::repeat_n("word", n).collect();
+        text.push_str(&format!("The {}.\n\n", words.join(" ")));
+    }
+    let r = crate::analyze(&text, &lex, &cfg).unwrap();
+    crate::profile::build("varied", &[("a".into(), &r)]).unwrap()
+}
+
+#[test]
+fn a_flat_chapter_is_far_from_a_varied_profiles_envelope() {
+    let lex = mini();
+    let profiles: BTreeMap<String, Profile> = [("varied".to_string(), varied_profile())].into();
+    let mut pr = profile_preset();
+    pr.targets[0].profile = Some("varied".into());
+    // Every sentence the same length, at the profile's average.
+    let flat: String = (0..30).map(|_| format!("The {}.\n\n", vec!["word"; 15].join(" "))).collect();
+    // The flat chapter has no spread of its own, but a profile target needs only the profile's.
+    let p = plan_with(&flat, &lex, &Config::default(), &pr, &profiles).unwrap();
+    let t = &p.targets[0];
+    let env = envelope_loss(&p.report_post, t);
+    assert!(env > 5.0, "a flat chapter must score far from a varied envelope, got {env}");
+    assert!(!target_met(&p.report_post, t));
+    // In the band on average, but too even: the plan asks for more variation.
+    assert!(p.brief.contains("too even"), "{}", p.brief);
+    assert!(p.islands.iter().flat_map(|i| &i.notes).any(|n| n.ends_with("too even")));
+}
+
+#[test]
+fn the_gate_judges_a_curve_island_by_its_own_direction() {
+    let mut pr = curve_preset(&[("start", 2.0), ("end", -2.0)]);
+    pr.mix.auto_full_frac = 1.0;
+    let p = plan(CHAPTER, &mini(), &Config::default(), &pr).unwrap();
+    let lex = mini();
+    let isl = p.islands.iter().find(|i| i.paras[0] <= 3 && i.paras[1] >= 3).expect("the last paragraph is in an island");
+    let last = isl.id;
+    // The island's other paragraphs come back unchanged.
+    let whole = |text: &str| -> Rewrite { (isl.paras[0]..=isl.paras[1]).map(|pi| (pi, if pi == 3 { text.to_string() } else { p.para_text(pi).to_string() })).collect() };
+    let rw = |_: usize, text: &str| whole(text);
+    // Shortening the last paragraph's sentence is the right way here.
+    let mut cands = BTreeMap::new();
+    cands.insert(last, rw(3, "She stood at the window of the cold room. It was most of the night. She listened to the storm. She wondered whether anyone would come for them at all."));
+    let (accepted, fates) = p.gate(&lex, &BTreeMap::new(), &cands);
+    assert!(accepted.contains_key(&last), "{:?}", fates);
+    // Lengthening it instead goes away from the curve.
+    let mut cands = BTreeMap::new();
+    cands.insert(last, rw(3, "She stood at the window of the cold room for most of the long night, listening to the storm on the glass and wondering, as the fire died, whether anyone would come for them at all."));
+    let (accepted, fates) = p.gate(&lex, &BTreeMap::new(), &cands);
+    assert!(!accepted.contains_key(&last));
+    assert!(fates[0].reasons.iter().any(|r| r.contains("away from its curve") || r.contains("did not move")), "{:?}", fates[0].reasons);
+}
+
+#[test]
+fn removing_every_measurement_of_a_stretch_is_vetoed() {
+    let p = plan(CHAPTER, &mini(), &Config::default(), &curve_preset(&[("start", 2.0), ("end", -2.0)])).unwrap();
+    let before = p.report_post.clone();
+    assert!(p.lost_measurement(&before, &before).is_none());
+    // Drop the samples in the first tenth of the chapter.
+    let mut after = before.clone();
+    let cut = p.post.len() / 10;
+    for sig in after.signals.values_mut() {
+        for series in sig.streams.values_mut() {
+            series.samples.retain(|s| s.span[0] > cut);
+        }
+    }
+    let lost = p.lost_measurement(&before, &after).expect("a stretch lost its samples");
+    assert!(lost.contains("stretch"), "{lost}");
+}
+
+#[test]
+fn measurements_after_a_longer_island_are_placed_back() {
+    let p = plan_for(1.0);
+    let lex = mini();
+    // The first island grows; everything after it shifts in the assembled text.
+    let chosen: BTreeMap<usize, Rewrite> = [(0, rw(0, "The rain fell and the wind rose, so she ran home through the dark, but the door was shut and she knocked twice."))].into();
+    let (text, _) = p.assemble(&chosen);
+    let raw = p.analyze_text(&text, &lex);
+    let framed = p.framed(&raw, &chosen);
+    assert_eq!(framed.document.bytes, p.post.len());
+    // The last sentence ends where it ends in the transformed text.
+    let last = |r: &Report| r.signals["sentence.length"].streams["all"].samples.last().unwrap().span[1];
+    assert_eq!(last(&framed), last(&p.report_post));
+    assert!(last(&raw) > last(&p.report_post));
+}
+
+#[test]
+fn one_sample_has_no_spread_and_flat_runs_no_autocorrelation() {
+    let lex = mini();
+    let profiles: BTreeMap<String, Profile> = [("varied".to_string(), varied_profile())].into();
+    let mut pr = profile_preset();
+    pr.targets[0].profile = Some("varied".into());
+    let p = plan_with(CHAPTER, &lex, &Config::default(), &pr, &profiles).unwrap();
+    let t = &p.targets[0];
+    // A chapter of one 15-word sentence: no spread, so far from a varied envelope.
+    let one = crate::analyze("The word word word word word word word word word word word word word word.\n", &lex, &p.cfg).unwrap();
+    assert!(envelope_loss(&one, t) > 5.0, "{}", envelope_loss(&one, t));
+    // Identical values that floating point does not add up exactly have no autocorrelation.
+    let s = |i: usize| crate::analysis::Sample { span: [i * 10, i * 10 + 10], sentences: [0, 0], paragraphs: [0, 0], scene: 0, value: Some(0.1), n: 1, coverage: None };
+    let v: Vec<crate::analysis::Sample> = (0..7).map(s).collect();
+    assert_eq!(profile::ac1(&[profile::disjoint(&v)]), None);
+}
+
+#[test]
+fn envelope_weight_zero_turns_the_envelope_off() {
+    let lex = mini();
+    let profiles: BTreeMap<String, Profile> = [("varied".to_string(), varied_profile())].into();
+    let mut pr = profile_preset();
+    pr.targets[0].profile = Some("varied".into());
+    pr.mix.envelope_weight = 0.0;
+    let flat: String = (0..30).map(|_| format!("The {}.\n\n", vec!["word"; 15].join(" "))).collect();
+    let p = plan_with(&flat, &lex, &Config::default(), &pr, &profiles).unwrap();
+    // In range and nothing else asked: met, nothing sent, no "too even".
+    assert!(p.targets[0].envelope.is_none());
+    assert!(p.met && p.islands.is_empty(), "{}", p.brief);
+}
+
+#[test]
+fn a_skewed_profile_band_keeps_room_on_both_sides() {
+    let lex = mini();
+    let mut cfg = Config::default();
+    cfg.include_samples = true;
+    // Mostly short sentences with a few very long ones: the mean sits above p75.
+    let mut text = String::new();
+    for i in 0..40 {
+        let n = if i % 10 == 0 { 60 } else { 8 };
+        text.push_str(&format!("The {}.\n\n", vec!["word"; n].join(" ")));
+    }
+    let r = crate::analyze(&text, &lex, &cfg).unwrap();
+    let prof = crate::profile::build("skew", &[("a".into(), &r)]).unwrap();
+    let st = &prof.signals["sentence.length"]["all"];
+    assert!(st.mean.unwrap() > st.p75.unwrap(), "{st:?}");
+    let profiles: BTreeMap<String, Profile> = [("skew".to_string(), prof)].into();
+    let mut pr = profile_preset();
+    pr.targets[0].profile = Some("skew".into());
+    // The profile's own text meets its own profile.
+    let p = plan_with(&text, &lex, &Config::default(), &pr, &profiles).unwrap();
+    let t = &p.targets[0];
+    assert!(t.hi > 0.0 && t.lo > 0.0, "{t:?}");
+    assert_eq!(outside(location(&p.report_post, &t.signal, t.stream).unwrap(), t), 0.0);
+}
+
+#[test]
+fn framing_an_unchanged_chapter_changes_nothing() {
+    let mut pr = curve_preset(&[("start", 2.0), ("end", -2.0)]);
+    pr.mix.auto_full_frac = 1.0;
+    let p = plan(CHAPTER, &mini(), &Config::default(), &pr).unwrap();
+    // Every island "rewritten" to its own text: the assembly is the transformed text.
+    let same: BTreeMap<usize, Rewrite> = p.islands.iter().map(|i| (i.id, (i.paras[0]..=i.paras[1]).map(|pi| (pi, p.para_text(pi).to_string())).collect())).collect();
+    let f = p.framed(&p.report_post, &same);
+    let spans = |r: &Report| -> Vec<[usize; 2]> { r.signals.values().flat_map(|s| s.streams.values()).flat_map(|s| s.samples.iter().map(|x| x.span)).collect() };
+    assert_eq!(spans(&f), spans(&p.report_post));
+    assert_eq!(p.objective_of(&f, &BTreeMap::new()), p.baseline_objective());
+}
+
+#[test]
+fn an_unchanged_paragraph_inside_a_growing_island_stays_put() {
+    let mut pr = preset(1.0);
+    pr.mix.scope = crate::preset::Scope::Full;
+    let p = plan(CHAPTER, &mini(), &Config::default(), &pr).unwrap();
+    assert_eq!(p.islands[0].paras, [0, 3]);
+    // Only the first paragraph grows; the second is returned as it was.
+    let mut rw: Rewrite = (0..=3).map(|pi| (pi, p.para_text(pi).to_string())).collect();
+    rw.insert(0, "The rain fell and the wind rose, so she ran home through the long dark, but the door was shut and she knocked twice.".into());
+    let chosen: BTreeMap<usize, Rewrite> = [(0, rw)].into();
+    let (text, _) = p.assemble(&chosen);
+    let f = p.framed(&p.analyze_text(&text, &mini()), &chosen);
+    let in_para = |r: &Report, pi: usize| -> Vec<[usize; 2]> {
+        let (a, b) = p.doc.paragraphs[pi].span;
+        r.signals["sentence.length"].streams["all"].samples.iter().map(|s| s.span).filter(|s| s[0] >= a && s[1] <= b).collect()
+    };
+    assert!(!in_para(&p.report_post, 1).is_empty());
+    assert_eq!(in_para(&f, 1), in_para(&p.report_post, 1));
+}
+
+#[test]
+fn a_sample_still_touching_a_stretch_keeps_it_covered() {
+    let p = plan(CHAPTER, &mini(), &Config::default(), &curve_preset(&[("start", 2.0), ("end", -2.0)])).unwrap();
+    let mut after = p.report_post.clone();
+    // Every sample in the first tenth stretched to end just past it (as if joined with the next):
+    // its middle may leave the tenth, but it still covers it.
+    let cut = p.post.len() / 10;
+    for sig in after.signals.values_mut() {
+        for series in sig.streams.values_mut() {
+            for s in &mut series.samples {
+                if s.span[0] < cut {
+                    s.span[1] = s.span[1].max(3 * cut);
+                }
+            }
+        }
+    }
+    assert!(p.lost_measurement(&p.report_post, &after).is_none());
+}
+
+#[test]
+fn equally_flat_paragraphs_are_picked_across_the_chapter() {
+    let pool: Vec<(usize, f64)> = (0..30).map(|i| (i, 0.0)).collect();
+    let picked = pick_spread(pool, true);
+    assert_eq!(picked.len(), 12);
+    assert!(picked.first() == Some(&0) && *picked.last().unwrap() >= 25, "{picked:?}");
+    // At most 40%, at least one.
+    assert_eq!(pick_spread(vec![(0, 1.0), (1, 2.0), (2, 3.0)], true), vec![0]);
+    assert_eq!(pick_spread(vec![(0, 1.0), (1, 2.0), (2, 3.0)], false), vec![2]);
+}
+
+#[test]
+fn strictly_flatter_paragraphs_are_never_passed_over() {
+    // Four tied and one uniquely flattest: the flattest must be among those picked.
+    let picked = pick_spread(vec![(0, 1.0), (1, 1.0), (2, 1.0), (3, 1.0), (4, 0.0)], true);
+    assert!(picked.contains(&4) && picked.len() == 2, "{picked:?}");
+    let picked = pick_spread((0..9).map(|i| (i, 1.0)).chain([(9, 0.0)]).collect(), true);
+    assert!(picked.contains(&9) && picked.len() == 4, "{picked:?}");
+}
+
+
+#[test]
+fn splitting_a_line_of_dialogue_from_its_tag_is_checked() {
+    let src = "\"Stop,\" he said. The rain fell on the road and the wind rose over the hill.\n\nShe ran home.\n";
+    let p = plan(src, &mini(), &Config::default(), &preset(1.0)).unwrap();
+    let mut fate = IslandFate::default();
+    // Only re-spaced into two paragraphs: the attribution is lost, so the checks must see it.
+    p.hard_checks(&mini(), 0, "\"Stop,\"\n\nhe said. The rain fell on the road and the wind rose over the hill.", &mut fate);
+    assert!(!fate.reasons.is_empty(), "{fate:?}");
+    let mut fate = IslandFate::default();
+    p.hard_checks(&mini(), 0, "\"Stop,\" he said. The rain fell on the road and the wind rose over the hill.", &mut fate);
+    assert!(fate.reasons.is_empty(), "{fate:?}");
+}

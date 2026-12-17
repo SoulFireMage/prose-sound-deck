@@ -1,0 +1,11 @@
+1. **High — `crates/deck-core/src/mix.rs:1271,1825,1856`**. Paragraph splitting is explicitly permitted. A 40-word paragraph split into two 20-word paragraphs inside one reply ID can improve `page.para_words` while breaking a locked phrase across the blank line. Whitespace normalization returns early, bypassing the lock check. Use exact equality for the unchanged shortcut. `framed()` itself handles the split correctly because it maps the entire replacement onto its original span.
+
+2. **Medium — `crates/deck-core/src/mix.rs:376–378`**. An autocorrelation mismatch alone can trigger an inappropriate Tame request. With identical spread and spike rate, but chapter `ac1 = −0.95` against profile `+0.85`, all actionable losses are zero. `worst == spread` nevertheless selects Tame. Return `Need::Nothing` when no actionable loss remains, allowing the warning to fire.
+
+3. **Medium — `crates/deck-core/src/mix.rs:318–321`**. `pick_spread` can discard strictly better candidates. For spread scores `[1,1,1,1,0]`, Vary selects indices 0 and 2, missing the uniquely flattest paragraph. Retain every strictly better candidate, then distribute remaining slots across the cutoff ties only.
+
+4. **Medium — `crates/deck-core/src/mix.rs:1467–1470`**. Repair still retries obsolete directions when a profile enters its band but remains envelope-unmet. A mean moving from 15 to 20 against `[19,21]` can still receive the original lengthening instruction. Recompute the current need and suppress retries whose planned movement no longer applies.
+
+5. **Minor — `crates/deck-core/src/mix.rs:240–241`**. Subtracting one byte from the exclusive endpoint misses fractional tenth overlaps. In a 1,001-byte chapter, `[0,101)` overlaps the second tenth starting at 100.1, but only the first is marked. Use `u128` arithmetic with `(end * 10 - 1) / len` for nonempty spans.
+
+I found no separate paragraph-edge mapping defect, indexing panic on ordinary finite inputs, or met-target escape through the combined gate. Static review only, with no commands or tests run.

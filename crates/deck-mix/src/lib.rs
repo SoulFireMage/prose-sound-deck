@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 pub struct RunOptions {
     /// Plan and estimate only: no calls.
     pub dry_run: bool,
+    /// The profiles the preset's profile targets name, by name (loaded by the caller).
+    pub profiles: BTreeMap<String, deck_core::profile::Profile>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -211,7 +213,7 @@ pub fn oneshot_with(
     provider: Option<&mut dyn Provider>,
 ) -> Result<MixOutput, String> {
     let preset = &preset.clone().with_defaults();
-    let plan = mix::plan(src, lex, cfg, preset)?;
+    let plan = mix::plan_with(src, lex, cfg, preset, &opts.profiles)?;
     if opts.dry_run || plan.batches.is_empty() {
         // A dry run lists every island it would send.
         let planned = if opts.dry_run {
@@ -242,7 +244,11 @@ pub fn oneshot_with(
     fates.append(&mut early);
 
     if preset.mix.repair == 1 && stopped.is_none() {
-        let reverted: Vec<usize> = fates.iter().filter(|f| f.fate == "reverted").map(|f| f.island).collect();
+        // Only islands with a target the kept rewrites have not met yet. (The repair prompt reuses
+        // the plan's brief, with the reasons the first attempt was rejected.)
+        let met_now = plan.targets_met_with(lex, &accepted);
+        let reverted: Vec<usize> =
+            fates.iter().filter(|f| f.fate == "reverted" && plan.islands[f.island].targets.iter().any(|&t| !met_now[t])).map(|f| f.island).collect();
         if !reverted.is_empty() {
             let reasons: BTreeMap<usize, Vec<String>> = fates.iter().filter(|f| f.fate == "reverted").map(|f| (f.island, f.reasons.clone())).collect();
             let batches = plan.repair_batches(&reverted);

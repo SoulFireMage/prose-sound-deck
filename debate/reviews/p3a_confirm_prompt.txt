@@ -1,0 +1,13 @@
+Final confirmation check of the Prose Sound Deck repository in the current folder (C:\ProseStylist), read-only. Do not run any commands at all, not even git: only read files. Do NOT open anything under trials/ or assets/, and do not quote chapter text.
+
+Your previous final-check findings (debate/reviews/p3a_recheck3_astra.md and p3a_recheck3_neon.md) were addressed in crates/deck-core/src/mix.rs:
+- pick_spread keeps every candidate strictly better than the cut-off and spreads only the remaining places over the ties.
+- envelope_need returns Nothing when the worst actionable term is at most ENVELOPE_OK.
+- The Tame fallback pool admits only paragraphs with real internal spread and is used only when no paragraph has a value beyond p05/p95.
+- curve_bins now places a sample in every tenth its span overlaps, at the middle of its part in that tenth (tenth_range, shared with tenths_touched, integer arithmetic).
+- targets_met_with also treats a moved target now inside its band (left unmet only by its envelope) as done for repair.
+- The unchanged-paragraph shortcut in the hard checks still runs the locked-text check (a split or re-spacing cannot break a locked phrase).
+- Wording "no longer meets its target" for a met target that stops being met.
+Tests at the end of crates/deck-core/src/mix/tests.rs.
+
+Check only these changes for real bugs (especially curve_bins with a zero-length or end-of-text span, and curve_push, which still uses each sample's midpoint tenth). Reply briefly: a numbered list with file:line, problem, concrete case and fix, or "nothing serious remains".

@@ -1,0 +1,17 @@
+You are doing a final focused check of fixes to the Prose Sound Deck repository in the current folder (C:\ProseStylist), read-only. Do not run any commands at all, not even git: only read files. Do NOT open anything under trials/ or assets/ (private manuscripts and licensed data), and do not quote chapter text.
+
+The change is the uncommitted P3a work (profile and curve mix targets, envelope loss). Earlier rounds: debate/reviews/p3a_astra.md, p3a_neon.md, p3a_recheck_astra.md, p3a_recheck_neon.md, p3a_recheck2_astra.md, p3a_recheck2_neon.md. Note p3a_recheck2_neon.md was written against an older copy; several of its items were already fixed.
+
+Since the second re-check (crates/deck-core/src/mix.rs unless noted):
+- Plan::framed(report, chosen) now maps per paragraph: unchanged paragraphs and the text between them shift back exactly (integer arithmetic); only rewritten paragraphs scale (u128 integer arithmetic) onto their original span.
+- Curve coverage is by span overlap (tenths_touched): t.covered, the MISSING penalty in target_loss, and lost_measurement (which now compares against t.covered from the transformed chapter).
+- Per-island gate and combined check: a target already met in the kept chapter only has to stay met. Relative movement and overshoot direction come from the kept chapter's location.
+- envelope_loss and envelope_need both count ac1 as 0 when undefined; envelope_need only considers ac1 when the chapter is more autocorrelated than the profile. The "unmet with no flags" warning no longer depends on the need.
+- pick_spread: at most 40% (floor, at least one), ties at the cut-off spread across the chapter; used for Vary (flattest) and a new Tame fallback (most spread, push code 2, "too uneven", brief "make it steadier"). Push 2 does not count towards automatic full scope.
+- Curve paragraphs straddling stretches can be flagged both ways (curve_push returns up and down votes).
+- coalesce() checks coincident points for both the transformed and original curve points; profile schema checked first.
+- Plan::targets_met_with also counts a target pushed past its band (planned direction now wrong) as done, so repair rounds (crates/deck-mix/src/lib.rs) skip it.
+- CLI (crates/deck-cli/src/cmds.rs): one stored-name rule for build, list and stdio; profile list uses the stored loader.
+- Tests at the end of crates/deck-core/src/mix/tests.rs; README "Three kinds of target".
+
+Look only for real remaining bugs, most of all anything serious in these new pieces (framed() at paragraph edges and with an island whose rewrite changes the paragraph count is impossible by design: check that claim; tenths_touched edge cases; pick_spread indexing; the met-target rules letting a bad rewrite through). Reply with a short numbered list, most serious first, each with file:line, the problem, a concrete case and the fix. Say plainly "nothing serious remains" if that is your verdict; mark minor items as minor.

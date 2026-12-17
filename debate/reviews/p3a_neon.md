@@ -1,0 +1,110 @@
+I'm reviewing the P3 profile, curve target, and envelope loss changes read-only, starting with the spec and core mixer/preset/profile files.
+Here are the findings from a read-only review of the P3 profile/curve target and envelope-loss changes, ordered most serious first.
+
+---
+
+### 1. Arbitrary file read / path traversal via profile names in `--stdio`
+- **Location:** [cmds.rs:73-83](file:///C:/ProseStylist/crates/deck-cli/src/cmds.rs#L73-L83), [cmds.rs:819](file:///C:/ProseStylist/crates/deck-cli/src/cmds.rs#L819), [cmds.rs:862](file:///C:/ProseStylist/crates/deck-cli/src/cmds.rs#L862) (also [cmds.rs:681](file:///C:/ProseStylist/crates/deck-cli/src/cmds.rs#L681) and [preset.rs:370-375](file:///C:/ProseStylist/crates/deck-core/src/preset.rs#L370-L375))
+- **Problem:** `stdio_request` loads profiles for `"mix"` via `load_profiles(&preset)` and for `"compare"` via `load_profile(name)`. `load_profile` treats any name ending in `.json` or having `p.components().count() > 1` as a direct filesystem path (`p.to_path_buf()`). Over the `--stdio` JSON-lines boundary, untrusted input can supply arbitrary paths (relative traversal, absolute paths, or Windows UNC paths `\\host\share\file` triggering outbound SMB requests) to probe file existence/contents or hit network shares. In addition, `load_profiles(&preset)` runs *before* `preset.validate(true)` and `Preset::profiles()` does not filter by `t.kind == TargetKind::Profile`, so even an invalid preset triggers disk I/O first.
+- **Concrete failing case:** Sending over `--stdio`:
+  ```json
+  {"id":1,"op":"mix","text":"Hello world.","preset":{"target":[{"signal":"sentence.length","kind":"profile","profile":"..\\..\\secret.json"}],"provider":{"model":"m"}}}
+  ```
+  (or `"profile": "C:\\Users\\...\\.prosedeck\\keys.toml"` or `"\\\\attacker\\share\\p.json"`) reads outside `~/.prosedeck/profiles/` instead of being rejected. Similarly, a `relative` target with `"profile": "bogus"` fails with `"profile 'bogus' not found"` instead of the validation error.
+- **Fix:**
+  1. Call `preset.validate(true)` before `load_profiles(&preset)` in both `mix_cmd` and `stdio_request`, and restrict `Preset::profiles()` to `t.kind == TargetKind::Profile`.
+  2. In `--stdio` (`"mix"` and `"compare"`), use a stored-name-only loader that enforces the same restriction as `ProfileCmd::Build` ([cmds.rs:196](file:///C:/ProseStylist/crates/deck-cli/src/cmds.rs#L196))—reject empty names, `:`, `/`, `\`, `.`, or any path that is not a single `Component::Normal`—so `--stdio` can only open `<profiles_dir>/<name>.json`.
+
+---
+
+### 2. `envelope_loss` drops spread and `ac1` when variance collapses to zero, rewarding complete flattening
+- **Location:** [mix.rs:201-223](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L201-L223), [mix.rs:122-136](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L122-L136), [profile.rs:137](file:///C:/ProseStylist/crates/deck-core/src/profile.rs#L137) (and test [mix/tests.rs:350-360](file:///C:/ProseStylist/crates/deck-core/src/mix/tests.rs#L350-L360))
+- **Problem:** When a rewrite flattens a signal completely (all samples equal to the profile median), `robust_sigma(&v)` returns `None` (both MAD and SD are `0.0`) and `profile::ac1(&seq)` returns `None` (`den == 0.0`). `envelope_loss` silently omits both terms and divides by the remaining `terms.len()`. As a result, a **zero-variance** rewrite gets a much *lower* `envelope_loss` than a merely low-variance rewrite (where `sd > 0` makes `(sd / env.sigma).ln().powi(2)` large)—and gets **`0.0`** if `env.spike_rate` is `0.0` or `None`! The new test `a_flat_chapter_has_envelope_loss_against_a_varied_profile` missed this because `long_profile()` is the near-flat text (alternating 26- and 28-word sentences) while `CHAPTER` is the varied one, and it never tests an actually zero-variance chapter (and uses `+ 1e-9`, which passes even on equal loss).
+- **Concrete failing case:** Profile `P` on `sentence.length` has `median = 15.0`, `psigma = 5.0`, `p05 = 5.0`, `p95 = 30.0`, `spike_rate = 0.08`, `ac1 = 0.10`. Input chapter has `mean = 7.0`, `sigma = 4.0`, `spike_rate = 0.10`, `ac1 = 0.05` (`local = 1.21`, `envelope = 0.039`, `total = 1.23`).
+  - Candidate A (nearly flat: `mean = 15.0`, `sd = 0.2`): `local = 0.0`, spread term `ln(0.2/5)^2 = 10.36`, `envelope >= 3.6`, `total >= 1.8` → **rejected**.
+  - Candidate B (completely flat: every sentence is 15 words, `sd = 0.0`): `local = 0.0`, spread term omitted (`robust_sigma == None`), `ac1` term omitted (`den == 0.0`), only `spike_rate = 0.0` stays → `envelope = ((0 - 0.08)/0.1)^2 / 1 = 0.64`, `total = 0.32 < 1.23` → **accepted** (and if `env.spike_rate == Some(0.0)`, `envelope = 0.0`, `total = 0.0`).
+- **Fix:** When `env.sigma > 0.0`, never omit the spread term: floor the chapter's spread at a small positive fraction of `env.sigma` (e.g., `let sd = robust_sigma(&v).unwrap_or(0.0).max(env.sigma * 1e-2);` so zero variance always incurs `(ln 0.01)^2 ≈ 21.2`, strictly worse than small positive spread). Likewise, when `env.ac1.is_some()` and `v` collapsed to zero variance (or the series disappeared), apply a fixed penalty rather than shrinking `terms.len()`. Replace the test with one that checks a genuinely constant-length chapter against a varied profile.
+
+---
+
+### 3. Plan-vs-gate contradiction and re-binning noise for curve targets
+- **Location:** [mix.rs:167-191](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L167-L191), [mix.rs:558-581](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L558-L581), [mix.rs:1154-1163](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L1154-L1163)
+- **Problem:** Three mismatches between how curves are planned and how `target_loss` / `gate` judge them:
+  1. **Paragraph flagging vs 10% segment averaging:** `plan_with` flags each paragraph individually against `center_at(para_mid)` with `dir = (c - v).signum()`. `target_loss` averages all samples in each 10% byte bin before checking `outside_at`, and `gate` requires chapter `target_loss` to *fall* (`la < lb - 1e-12`) and rejects if it rises (`la > lb + 1e-12`). Any paragraph sitting inside a 10% segment whose segment mean is already in-band (loss `0.0`), or on the *opposite* side of the curve from its segment mean, is flagged and sent to the LLM with instructions that **cannot decrease** `target_loss` (or actively increase it), guaranteeing gate rejection and wasted spend.
+  2. **Already-met curves are not skipped in multi-target runs:** [mix.rs:561](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L561) skips met targets only for `TargetKind::Profile` (`!t.is_curve() && ...`). If a preset has a curve target already at `target_loss == 0.0` alongside an unmet target (`met == false`), the met curve still flags paragraphs whose islands can never achieve `la < lb` (and get reverted on any `1e-11` bump).
+  3. **Byte-offset re-binning and dynamic empty-bin denominator (`ds.len()`):** `target_loss` bins samples by `(span[0] + span[1]) / 2 / report.document.bytes` and averages over non-empty bins only. Rewriting one island (allowed 0.6×–1.5× length) shifts the byte fraction of every *untouched* paragraph after it, moving unchanged samples across 10% bin boundaries and (for sparse/passage-grain signals like `echo.near`, `orn.adj_density`, `page.dialogue_paras_per_1k`, or `dialogue` stream) changing `ds.len()`. An island that improved locally can be rejected because an untouched sentence crossed a bin boundary, or an unimproved island can pass because a new non-empty bin diluted the mean.
+- **Concrete failing case:**
+  - *Direction contradiction:* Segment 0 has curve center `12`, `sigma = 4`, `tolerance = 0.5` (`band [10, 14]`), with ¶1 (`v = 6`, low) and ¶2 (`v = 18`, high), mean = `12` (`segment_loss = 0`), while segment 9 is unmet (`met = false`). `plan_with` flags ¶1 as `"low"` (lengthen). When the LLM lengthens ¶1 from `6` to `12`, segment 0's mean rises to `15` (loss rises `0 -> 0.0625`), and the gate reverts ¶1 as `"moved sentence length away from its curve"`.
+  - *Denominator shift:* Passage-grain signal (`echo.near`, 150-word windows) on a 600-word chapter has 4 samples in 4 bins with losses `[4, 0, 0, 0]` (`target_loss = 1.0`). Expanding an island near the end creates a 5th window with loss `0`, dropping `target_loss` to `4/5 = 0.8` so the gate marks `moved_right = true` without any echo reduction.
+- **Fix:**
+  1. Skip already-met targets in [mix.rs:561](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L561) regardless of kind (`if target_met(&report_post, t) { continue; }`).
+  2. Align flagging and `target_loss` on the same unit: either evaluate `target_loss` per sample (mean over all valid samples of `outside_at(v, center_at(frac), t)^2`, eliminating arbitrary 10% bin boundaries and empty-bin denominator jumps) or flag only paragraphs in segments with `segment_loss > 0` using the *segment's* needed direction.
+
+---
+
+### 4. Profile target compares chapter *mean* against profile *median*
+- **Location:** [mix.rs:113-120](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L113-L120), [mix.rs:169](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L169), [mix.rs:476](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L476), [mix.rs:493-499](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L493-L499)
+- **Problem:** `location()` computes the arithmetic **mean** of a chapter's samples, whereas a profile target sets `t.center = st.median` (the profile's **median**). (`profile::compare` at [profile.rs:500-519](file:///C:/ProseStylist/crates/deck-core/src/profile.rs#L500-L519) compares chapter *median* against profile *median*.) On right-skewed or zero-inflated signals (`sentence.length`, `page.para_words`, `echo.near`, `pause.semicolon`, `pause.dash`, `sound.assonance_same_word`), the mean is systematically higher than the median—so even a chapter identical to the profile can be flagged as out of band and pushed away from the profile.
+- **Concrete failing case:** Build profile `P` from a chapter whose `sentence.length` is 80% 9-word sentences and 20% 34-word sentences (`st.median = 9.0`, `st.mad = 1.0`, `psigma = 1.4826`, `band = [8.26, 9.74]`), while `location()` (mean) is `14.0`. Mixing that exact chapter against `-t sentence.length=profile:P` yields `delta = -3.37`, reports it far outside the band, and tries to shorten sentences to pull the mean down to the median.
+- **Fix:** Use matching location estimators for profile targets: either compare chapter **median** against `st.median` (matching `profile::compare` and [README.md:159](file:///C:/ProseStylist/README.md#L159), noting that medians move in coarser steps on small islands), or use `st.mean` when matching chapter `location()` (and update the README/doc comments to match).
+
+---
+
+### 5. Profile (and relative) target direction is frozen against `original` instead of `post_transform`, deadlocking when transforms cross the band or `original == median`
+- **Location:** [mix.rs:85-91](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L85-L91), [mix.rs:499](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L499), [mix.rs:561](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L561), [mix.rs:574](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L574), [mix.rs:743-748](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L743-L748), [mix.rs:1165-1182](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L1165-L1182)
+- **Problem:** `t.dir()` returns `self.delta.signum()`, frozen from `original` (pre-transform). If deterministic transforms (e.g., `para.split_long`, `punct.semicolon_to_stop`, `lex.intensifiers`, `tag.drop_adverb`) push `report_post` across `t.band` to the opposite side of `t.center`:
+  - Flagging pushes paragraphs in the stale `t.dir()`, **away** from `t.center`.
+  - The brief contradicts itself (e.g., `"Shorter paragraphs... averages about 34 now; aim for about 42"`).
+  - The gate deadlocks: moving toward `t.center` fails `"moved ... the wrong way"` (`(a - b) * dir < -0.25 * sigma`), while moving in `t.dir()` fails `"raised the objective"`.
+  - If `original == median` (`delta == 0.0`, `t.dir() == 0.0`) and transforms push `post_transform` outside the band, `met` is `false` ([mix.rs:548](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L548)) but line 561 skips flagging because `t.dir() == 0.0`, leaving the target unmet with zero islands.
+- **Concrete failing case:** Preset targets `page.para_words` against profile `P` (`median = 42`, `psigma = 6`, `tolerance = 0.5`, `band = [39, 45]`) and enables `para.split_long`. Input has `original = 45` (`delta = -0.5`, `dir = -1`). `para.split_long` lowers `post_transform` to `34` (below `39`). `plan_with` flags paragraphs `> 45` to be shortened further, instructs the LLM to shorten paragraphs to raise `34` to `42`, and the gate rejects any island that lengthens paragraphs.
+- **Fix:** Compute the active direction for flagging, brief, and gate from the post-transform (or gate `base_report`) location relative to `t.center`: `(t.center - current_loc).signum()` whenever the target is outside its band, keeping `t.delta` purely as the reported original delta.
+
+---
+
+### 6. `--curve FILE` silently drops non-target preset sections, and CLI merge silently overwrites duplicate/conflicting targets
+- **Location:** [cmds.rs:554-572](file:///C:/ProseStylist/crates/deck-cli/src/cmds.rs#L554-L572)
+- **Problem:** Two merge bugs in `build_preset`:
+  1. `--curve` parses the file with `load_preset(f)` (a full `Preset`), checks only `c.targets`, and **silently discards** any `name`, `[transforms]`, `[mix]`, or `[provider]` tables in the curve file—contradicting both spec §8.5 ("Sliders are never silently ignored") and its own error message (`"a curve file holds only [[target]] tables with kind = \"curve\""`).
+  2. `add` calls `p.targets.retain(|x| !(x.signal == t.signal && x.stream == t.stream))` before pushing every `--curve`, `-r`, and `-t` target. This silently drops:
+     - duplicate `(signal, stream)` targets *within a single `--curve` file* (bypassing `Preset::validate()`'s duplicate check at [preset.rs:308-313](file:///C:/ProseStylist/crates/deck-core/src/preset.rs#L308-L313)),
+     - conflicting CLI target flags (e.g., `-r` + `-t`, `--curve` + `-r`, or repeated `-t` for the same signal),
+     - and ignores CLI flag order because `a.curve`, `a.relative`, and `a.target` run in a hardcoded order (`-t` always silently wins over `-r`, which always silently wins over `--curve`).
+- **Concrete failing case:**
+  1. Pass `--curve shape.toml` where `shape.toml` also contains `[mix]\nscope = "full"` or `[transforms]\nenable = ["para.split_long"]`. `deck mix` succeeds and silently ignores `[mix]` and `[transforms]`.
+  2. Run `deck mix ch.md -t sentence.length=profile:mine -r sentence.length=+1` (or put two `[[target]]` blocks for `sentence.length` in one `--curve` file). Instead of an error, `-r sentence.length=+1` (or the first curve block) is silently dropped.
+- **Fix:**
+  1. Deserialize `--curve` files into a dedicated `#[serde(deny_unknown_fields)] struct CurveFile { #[serde(rename = "target")] targets: Vec<Target> }` so non-target sections fail loudly.
+  2. Track `(signal, stream)` keys supplied via CLI (`--curve`, `-r`, `-t`) in a `HashSet` and bail on duplicates/conflicts within or across them; only allow CLI targets to override targets loaded from `--preset` (after checking `--preset` itself has no duplicates).
+
+---
+
+### 7. Curve `At::Para` and `At::Scene` freeze pre-transform UTF-8 byte fractions and drift when transforms or rewrites change section lengths
+- **Location:** [mix.rs:441-454](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L441-L454), [mix.rs:501-509](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L501-L509), [mix.rs:556](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L556), [mix.rs:572](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L572), [mix.rs:172-177](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L172-L177)
+- **Problem:** `at_frac` resolves `¶N` and `scene N` once against the pre-transform `odoc` as raw UTF-8 byte fractions `p.span.0 / src.len()`. Default-on safe transforms (`typo.curly_quotes` turns 1-byte `"` into 3-byte `“`/`”`, `typo.dashes_ellipses` turns `--` into 3-byte `—`, `typo.whitespace` trims whitespace), opinionated/user transforms (`lex.phrase_map`, `para.split_long`), and LLM rewrites (up to 0.6×–1.5× length per island) shift byte lengths unevenly across scenes and paragraphs. Because `Resolved.curve` stores only the original byte fraction, `at = "scene 2"` can end up landing inside Scene 1 (or well into Scene 2) in `post` and during `gate` rescoring.
+- **Concrete failing case:** A two-scene chapter with heavy straight-quoted dialogue in Scene 1 and pure narration in Scene 2, and curve `[{ at = "start", delta = -1 }, { at = "scene 2", delta = +1 }]`. `typo.curly_quotes` (on by default) expands Scene 1's byte count, or rewriting Scene 1 expands it to 1.4× length. Scene 2 now starts at byte fraction `~0.58` instead of `0.50`, yet `center_at` still places the `scene 2` control point at `0.50` (inside Scene 1).
+- **Fix:** Re-resolve `At::Scene(n)` against the current `Doc` (transforms and one-shot rewrites never add or remove scene breaks), and for `At::Para(n)` map paragraph positions through the transform/assembly boundaries (or use word-index fractions instead of raw UTF-8 byte fractions so ASCII→UTF-8 punctuation transforms do not skew fractions).
+
+---
+
+### 8. Rounding `sigma` to 6 decimals can turn tiny positive `sigma` into `0.0`, causing `NaN`/`Inf` and panics
+- **Location:** [mix.rs:496](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L496), [mix.rs:526](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L526), [mix.rs:153](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L153), [mix.rs:575](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L575), [mix.rs:670](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L670), [mix.rs:1223](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L1223)
+- **Problem:** `plan_with` verifies `sigma > 0.0`, then stores `sigma: round(sigma)` (`stats::round` rounds to `1e-6`) in `Resolved` and `Envelope`. If `0.0 < sigma < 5e-7`, `round(sigma)` becomes `0.0`. Dividing by `t.sigma` in `outside_at` ([mix.rs:153](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L153)) and flagging ([mix.rs:575](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L575)) then yields `INFINITY` or `NaN`, causing `.partial_cmp(...).unwrap()` at [mix.rs:670](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L670) and [mix.rs:1223](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L1223) (`INFINITY - INFINITY = NaN`) to **panic**. In `Envelope`, `env.sigma == 0.0` silently disables the spread term.
+- **Concrete failing case:** A loaded profile JSON (or chapter) where a target signal has `mad = 0.0` and `sd = 1e-7`. `psigma = 1e-7 > 0.0` passes line 494, `round(psigma)` becomes `0.0`, and `plan_with`/`gate` divides by `0.0` and panics in `sort_by`.
+- **Fix:** Keep unrounded `sigma` in `Resolved` and `Envelope` for calculations (rejecting `sigma < 1e-9` or non-finite values as non-varying, and rounding only for presentation if needed), and use `.total_cmp(...)` instead of `.partial_cmp(...).unwrap()` at lines 670 and 1223.
+
+---
+
+### 9. Minor: Untrimmed profile names in TOML/JSON presets, duplicate curve control points, and subtle README/code mismatches
+- **Location:** [preset.rs:277](file:///C:/ProseStylist/crates/deck-core/src/preset.rs#L277), [preset.rs:371](file:///C:/ProseStylist/crates/deck-core/src/preset.rs#L371), [mix.rs:484](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L484), [mix.rs:495-498](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L495-L498), [mix.rs:503-507](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L503-L507), [mix.rs:72-80](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L72-L80), [README.md:159-160](file:///C:/ProseStylist/README.md#L159-L160)
+- **Problem (minor):**
+  1. `validate()` checks `p.trim().is_empty()`, so `profile = " mine "` passes validation, but `Preset::profiles()` and `plan_with` do not trim it (unlike `parse_profile_target` at [preset.rs:383](file:///C:/ProseStylist/crates/deck-core/src/preset.rs#L383)), causing lookup to fail for `" mine "`.
+  2. Curve targets with two or more points resolving to the same fraction (e.g., `at = "start"` and `at = "¶1"`, or repeated `at = "0.5"`) are neither rejected nor merged; `center_at` silently produces a discontinuous jump and ignores middle points if 3+ share a fraction.
+  3. If a profile entry lacks `p05`/`p95`, [mix.rs:495-498](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L495-L498) sets `envelope = None`, silently dropping the spread and `ac1` envelope terms too even when `psigma` and `st.ac1` are present.
+  4. [README.md:159-160](file:///C:/ProseStylist/README.md#L159-L160) claims:
+     - profile targets compare against the profile's median and prevent flattening via `envelope_weight` (undercut by Findings 2 and 4), and
+     - `"the gate keeps an island only if the chapter ends up closer to the curve"`—in a multi-target island combining a curve and another target, [mix.rs:1154-1187](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L1154-L1187) can keep the island when `la == lb` as long as the other target sets `moved_right = true`.
+- **Concrete failing case:**
+  1. TOML preset with `profile = " mine "` passes `validate(true)` then fails `load_profile(" mine ")`.
+  2. Curve with `[{ at = "start", delta = -1 }, { at = "¶1", delta = 1 }, { at = "end", delta = 0 }]` has two points at `0.0`, silently jumping from `-1` at `0.0` to `+1` at `0.0001`.
+- **Fix:** Trim profile names consistently (or reject leading/trailing whitespace in `validate()`); reject duplicate resolved curve fractions in `plan_with` (or duplicate `at` values in `validate()`); allow `Envelope` with `Option<f64>` bounds for `p05`/`p95` so spread/`ac1` still apply when quantiles are absent; and tighten the README wording once Findings 2 and 4 are fixed.

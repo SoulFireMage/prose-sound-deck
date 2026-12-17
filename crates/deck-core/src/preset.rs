@@ -29,10 +29,26 @@ pub enum TargetKind {
     /// Move the signal by `delta` robust z from the original.
     #[default]
     Relative,
-    /// Match a profile's envelope (P3).
+    /// Match a profile: its usual range (p25–p75 around its mean of windows), with its spread,
+    /// spike rate and autocorrelation (the envelope) kept too.
     Profile,
-    /// Automation curve (P3).
+    /// Automation curve: a move that varies along the chapter, set by control points.
     Curve,
+}
+
+/// The largest move a target may ask for, in robust z (far beyond any useful setting; it keeps
+/// the arithmetic finite).
+pub const MAX_DELTA: f64 = 50.0;
+
+/// A curve control point: where (`at`) and how far to move there (`delta`, robust z of the
+/// original). `at` is "start", "end", a paragraph ("¶12" or "p12"), a scene's start ("scene 2"),
+/// or a fraction of the chapter ("0.5"). Between points the move is interpolated linearly; before
+/// the first and after the last it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurvePoint {
+    pub at: String,
+    pub delta: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,13 +60,20 @@ pub struct Target {
     /// Relative move in robust z (MAD-scaled) of the original chapter's samples.
     pub delta: f64,
     pub weight: f64,
-    /// Half-width of the target band in robust z.
+    /// Half-width of the target band in robust z (for a profile target, the band is its p25–p75
+    /// and each side is at least half of this times the profile's sigma).
     pub tolerance: f64,
+    /// Profile targets: the profile's stored name (on the command line, also a path).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Curve targets: the control points.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<CurvePoint>,
 }
 
 impl Default for Target {
     fn default() -> Self {
-        Target { signal: String::new(), stream: Stream::All, kind: TargetKind::Relative, delta: 0.0, weight: 1.0, tolerance: 0.5 }
+        Target { signal: String::new(), stream: Stream::All, kind: TargetKind::Relative, delta: 0.0, weight: 1.0, tolerance: 0.5, profile: None, points: Vec::new() }
     }
 }
 
@@ -93,6 +116,8 @@ pub struct MixOptions {
     pub hard_negation: bool,
     /// Promote the attribution-count warning to a hard check (one-shot default: on).
     pub hard_attribution: bool,
+    /// Weight of the envelope loss (profile targets) in the objective.
+    pub envelope_weight: f64,
 }
 
 impl Default for MixOptions {
@@ -117,6 +142,7 @@ impl Default for MixOptions {
             context_after: 1,
             hard_negation: true,
             hard_attribution: true,
+            envelope_weight: 0.5,
         }
     }
 }
@@ -210,6 +236,27 @@ impl Preset {
         toml::from_str::<Preset>(text).map(Preset::with_defaults).map_err(|e| format!("preset: {e}"))
     }
 
+    /// Parse a curve file: only `[[target]]` tables, each with kind = "curve", and no signal and
+    /// stream twice. Anything else is an error, so no setting in it is silently ignored.
+    pub fn curve_file(text: &str, json: bool) -> Result<Vec<Target>, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CurveFile {
+            target: Vec<Target>,
+        }
+        let f: CurveFile = if json { serde_json::from_str(text).map_err(|e| e.to_string())? } else { toml::from_str(text).map_err(|e| e.to_string())? };
+        if f.target.is_empty() || f.target.iter().any(|t| t.kind != TargetKind::Curve) {
+            return Err("a curve file holds only [[target]] tables with kind = \"curve\"".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for t in &f.target {
+            if !seen.insert((t.signal.clone(), t.stream)) {
+                return Err(format!("'{}' ({}) appears twice", t.signal, t.stream.as_str()));
+            }
+        }
+        Ok(f.target)
+    }
+
     pub fn from_json(text: &str) -> Result<Preset, String> {
         serde_json::from_str::<Preset>(text).map(Preset::with_defaults).map_err(|e| format!("preset: {e}"))
     }
@@ -246,14 +293,42 @@ impl Preset {
                     }
                 }
             }
-            if t.kind != TargetKind::Relative {
-                problems.push(format!("target '{}': {:?} targets arrive in phase P3; use relative", t.signal, t.kind));
+            match t.kind {
+                TargetKind::Relative => {
+                    if t.profile.is_some() || !t.points.is_empty() {
+                        problems.push(format!("target '{}': a relative target takes delta, not profile or points", t.signal));
+                    }
+                }
+                TargetKind::Profile => {
+                    if t.profile.as_deref().is_none_or(|p| p.trim().is_empty() || p.trim() != p) {
+                        problems.push(format!("target '{}': a profile target needs profile = \"name\"", t.signal));
+                    }
+                    if t.delta != 0.0 || !t.points.is_empty() {
+                        problems.push(format!("target '{}': a profile target takes its centre from the profile, not delta or points", t.signal));
+                    }
+                }
+                TargetKind::Curve => {
+                    if t.points.is_empty() {
+                        problems.push(format!("target '{}': a curve target needs points = [{{ at = \"start\", delta = 0 }}, ...]", t.signal));
+                    }
+                    if t.delta != 0.0 || t.profile.is_some() {
+                        problems.push(format!("target '{}': a curve target takes points, not delta or profile", t.signal));
+                    }
+                    for pt in &t.points {
+                        if let Err(e) = parse_at(&pt.at) {
+                            problems.push(format!("target '{}': {e}", t.signal));
+                        }
+                        if !(pt.delta.is_finite() && pt.delta.abs() <= MAX_DELTA) {
+                            problems.push(format!("target '{}': curve deltas must be between -{MAX_DELTA} and {MAX_DELTA}", t.signal));
+                        }
+                    }
+                }
             }
             // Written as negations so that NaN fails too.
             #[allow(clippy::neg_cmp_op_on_partial_ord)]
-            let bad = !(t.weight > 0.0 && t.weight.is_finite()) || !(t.tolerance > 0.0 && t.tolerance.is_finite()) || !t.delta.is_finite();
+            let bad = !(t.weight > 0.0 && t.weight.is_finite()) || !(t.tolerance > 0.0 && t.tolerance.is_finite()) || !(t.delta.is_finite() && t.delta.abs() <= MAX_DELTA);
             if bad {
-                problems.push(format!("target '{}': weight and tolerance must be positive and delta finite", t.signal));
+                problems.push(format!("target '{}': weight and tolerance must be positive and delta between -{MAX_DELTA} and {MAX_DELTA}", t.signal));
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -275,8 +350,11 @@ impl Preset {
         if !(m.length_ratio[0] > 0.0 && m.length_ratio[0] < 1.0 && m.length_ratio[1] > 1.0 && m.length_ratio[1].is_finite()) {
             problems.push("length_ratio must be [low < 1, high > 1]".into());
         }
-        if !(m.drift_veto.is_finite() && m.drift_veto >= 0.0) || !(m.edit_cost_weight.is_finite() && m.edit_cost_weight >= 0.0) {
-            problems.push("drift_veto and edit_cost_weight must be finite numbers, zero or more".into());
+        if !(m.drift_veto.is_finite() && m.drift_veto >= 0.0)
+            || !(m.edit_cost_weight.is_finite() && m.edit_cost_weight >= 0.0)
+            || !(m.envelope_weight.is_finite() && m.envelope_weight >= 0.0)
+        {
+            problems.push("drift_veto, edit_cost_weight and envelope_weight must be finite numbers, zero or more".into());
         }
         if !(m.auto_full_frac > 0.0 && m.auto_full_frac <= 1.0) {
             problems.push("auto_full_frac must be in (0, 1]".into());
@@ -314,6 +392,24 @@ impl Preset {
         }
     }
 
+    /// Profiles the preset's targets name, each once.
+    pub fn profiles(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.targets.iter().filter(|t| t.kind == TargetKind::Profile).filter_map(|t| t.profile.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Parse "signal[@stream]=profile:NAME", the CLI form of a profile target.
+    pub fn parse_profile_target(spec: &str) -> Result<Target, String> {
+        let (lhs, rhs) = spec.split_once('=').ok_or_else(|| format!("'{spec}': expected signal=profile:NAME"))?;
+        let name = rhs.strip_prefix("profile:").filter(|n| !n.trim().is_empty()).ok_or_else(|| format!("'{spec}': expected signal=profile:NAME"))?;
+        let mut t = Preset::parse_relative(&format!("{lhs}=0"))?;
+        t.kind = TargetKind::Profile;
+        t.profile = Some(name.trim().to_string());
+        Ok(t)
+    }
+
     /// Parse a CLI shorthand such as "sentence.contrast=+1" or "echo.near@narration=-0.5".
     pub fn parse_relative(spec: &str) -> Result<Target, String> {
         let (lhs, rhs) = spec.split_once('=').ok_or_else(|| format!("'{spec}': expected signal=delta"))?;
@@ -323,6 +419,40 @@ impl Preset {
         };
         let delta: f64 = rhs.trim_start_matches('+').parse().map_err(|_| format!("'{rhs}': delta must be a number"))?;
         Ok(Target { signal: signal.trim().to_string(), stream, delta, ..Target::default() })
+    }
+}
+
+/// Where a curve point sits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum At {
+    /// A fraction of the chapter, 0 to 1.
+    Frac(f64),
+    /// The start of a paragraph (1-based).
+    Para(usize),
+    /// The start of a scene (1-based).
+    Scene(usize),
+}
+
+/// Parse a curve point's `at`: "start", "end", "¶12"/"p12", "scene 2" or a fraction "0.5".
+pub fn parse_at(at: &str) -> Result<At, String> {
+    let s = at.trim();
+    let lower = s.to_lowercase();
+    let num = |t: &str| t.trim().parse::<usize>().ok().filter(|n| *n >= 1);
+    if lower == "start" {
+        return Ok(At::Frac(0.0));
+    }
+    if lower == "end" {
+        return Ok(At::Frac(1.0));
+    }
+    if let Some(n) = s.strip_prefix('¶').or_else(|| lower.strip_prefix('p')).and_then(num) {
+        return Ok(At::Para(n));
+    }
+    if let Some(n) = lower.strip_prefix("scene").and_then(num) {
+        return Ok(At::Scene(n));
+    }
+    match s.parse::<f64>() {
+        Ok(f) if (0.0..=1.0).contains(&f) => Ok(At::Frac(f)),
+        _ => Err(format!("curve point at '{at}': use start, end, ¶N, scene N or a fraction from 0 to 1")),
     }
 }
 
@@ -361,13 +491,60 @@ model = "some/model"
         let p = Preset::from_toml("[[target]]\nsignal = \"syntax.depth\"\ndelta = 1\n[provider]\nmodel = \"m\"").unwrap();
         assert!(p.validate(true).unwrap_err().contains("syntax.depth"));
         let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\ndelta = -1\nkind = \"profile\"\n[provider]\nmodel = \"m\"").unwrap();
-        assert!(p.validate(true).unwrap_err().contains("P3"));
+        assert!(p.validate(true).unwrap_err().contains("profile = "));
+        let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\nkind = \"curve\"\npoints = [{ at = \"middle\", delta = 1 }]\n[provider]\nmodel = \"m\"").unwrap();
+        assert!(p.validate(true).unwrap_err().contains("middle"));
         let p = Preset::from_toml("[mix]\nmode = \"review\"").unwrap();
         assert!(p.validate(false).unwrap_err().contains("review"));
         let p = Preset::from_toml("[[target]]\nsignal = \"page.para_words\"\nstream = \"narration\"\ndelta = 1\n[provider]\nmodel = \"m\"").unwrap();
         assert!(p.validate(true).unwrap_err().contains("narration"));
         let p = Preset::from_toml("[[target]]\nsignal = \"echo.near\"\ndelta = -1\n[mix]\nmax_cost = 0.5\n[provider]\nmodel = \"m\"").unwrap();
         assert!(p.validate(true).unwrap_err().contains("price"));
+    }
+
+    #[test]
+    fn curve_files_hold_only_curve_targets() {
+        let ok = "[[target]]\nsignal = \"sentence.length\"\nkind = \"curve\"\npoints = [{ at = \"start\", delta = 1 }]\n";
+        assert_eq!(Preset::curve_file(ok, false).unwrap().len(), 1);
+        // Any other section would be silently dropped, so it is refused.
+        assert!(Preset::curve_file(&format!("{ok}[mix]\nmax_cost = 0.0\n"), false).is_err());
+        assert!(Preset::curve_file(&format!("{ok}{ok}"), false).unwrap_err().contains("twice"));
+        assert!(Preset::curve_file("[[target]]\nsignal = \"sentence.length\"\ndelta = 1\n", false).unwrap_err().contains("kind = \"curve\""));
+        // Profile names with stray spaces are refused rather than failing to load later.
+        let p = Preset {
+            targets: vec![Target { signal: "sentence.length".into(), kind: TargetKind::Profile, profile: Some(" mine ".into()), ..Target::default() }],
+            ..Preset::default()
+        };
+        assert!(p.validate(false).is_err());
+    }
+
+    #[test]
+    fn profile_and_curve_targets() {
+        let p = Preset::from_toml(
+            r#"
+[[target]]
+signal = "sentence.length"
+kind = "profile"
+profile = "mine"
+[[target]]
+signal = "echo.near"
+kind = "curve"
+points = [{ at = "start", delta = 0 }, { at = "scene 2", delta = -1 }, { at = "¶40", delta = 0.5 }, { at = "0.9", delta = 0 }]
+[provider]
+model = "m"
+"#,
+        )
+        .unwrap();
+        p.validate(true).unwrap();
+        assert_eq!(p.profiles(), vec!["mine".to_string()]);
+        assert_eq!(parse_at("¶40").unwrap(), At::Para(40));
+        assert_eq!(parse_at("p3").unwrap(), At::Para(3));
+        assert_eq!(parse_at("Scene 2").unwrap(), At::Scene(2));
+        assert_eq!(parse_at("end").unwrap(), At::Frac(1.0));
+        assert!(parse_at("¶0").is_err() && parse_at("1.5").is_err());
+        let t = Preset::parse_profile_target("echo.near@narration=profile:mine").unwrap();
+        assert_eq!((t.kind, t.stream, t.profile.as_deref()), (TargetKind::Profile, Stream::Narration, Some("mine")));
+        assert!(Preset::parse_profile_target("echo.near=mine").is_err());
     }
 
     #[test]

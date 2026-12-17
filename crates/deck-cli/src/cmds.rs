@@ -77,6 +77,36 @@ fn load_profile(name: &str) -> Result<Profile> {
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
+/// A stored profile by name only (no paths): for `--stdio`, whose requests may come from
+/// another program and must not open files outside the profile folder.
+fn stored_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && !name.to_ascii_lowercase().ends_with(".json")
+}
+
+fn load_stored_profile(name: &str) -> Result<Profile> {
+    if !stored_name_ok(name) {
+        bail!("profile '{name}': over --stdio a profile is named by its stored name only (letters, digits, '_', '-', '.'), not a path");
+    }
+    let path = profiles_dir()?.join(format!("{name}.json"));
+    let text = read(&path).with_context(|| format!("profile '{name}' not found (deck profile list shows stored profiles)"))?;
+    serde_json::from_str(&text).with_context(|| format!("parsing profile '{name}'"))
+}
+
+/// The profiles a preset's profile targets name, after checking the preset. `stored_only`:
+/// names only, never paths (for `--stdio`).
+fn load_profiles(preset: &Preset, stored_only: bool) -> Result<std::collections::BTreeMap<String, Profile>> {
+    preset.validate(true).map_err(anyhow::Error::msg)?;
+    preset
+        .profiles()
+        .into_iter()
+        .map(|n| Ok((n.clone(), if stored_only { load_stored_profile(&n)? } else { load_profile(&n)? })))
+        .collect()
+}
+
 fn transform_summary(t: &TransformOutput) -> String {
     let mut s = String::new();
     for r in &t.rules {
@@ -188,8 +218,8 @@ fn analysis_cfg(cfg: &Config) -> Config {
 pub fn profile_cmd(c: ProfileCmd, lexargs: &LexArgs) -> Result<()> {
     match c {
         ProfileCmd::Build { name, files, out, config } => {
-            if name.is_empty() || name.contains(['/', '\\', '.']) {
-                bail!("profile names may not contain '/', '\\' or '.'");
+            if !stored_name_ok(&name) {
+                bail!("profile names use letters, digits, '_', '-' and '.' (not first, and not ending in .json), up to 64");
             }
             let cfg = analysis_cfg(&load_config(config.as_deref())?);
             let lex = lexargs.load()?;
@@ -227,7 +257,7 @@ pub fn profile_cmd(c: ProfileCmd, lexargs: &LexArgs) -> Result<()> {
                 .collect();
             names.sort();
             for n in names {
-                match load_profile(&n) {
+                match load_stored_profile(&n) {
                     Ok(p) => println!("{n:<24} {} chapters, config {}", p.chapters.len(), p.config_hash),
                     Err(_) => println!("{n:<24} (unreadable)"),
                 }
@@ -483,6 +513,13 @@ pub struct MixArgs {
     /// A relative target, e.g. sentence.contrast=+1 or echo.near@narration=-0.5 (repeatable).
     #[arg(long = "relative", short = 'r')]
     relative: Vec<String>,
+    /// A profile target: match a stored profile, e.g. sentence.length=profile:mine (repeatable).
+    #[arg(long = "target", short = 't')]
+    target: Vec<String>,
+    /// A file of curve targets ([[target]] tables with kind = "curve" and points), added to the
+    /// preset's targets (repeatable).
+    #[arg(long)]
+    curve: Vec<PathBuf>,
     #[arg(long, value_enum)]
     scope: Option<ScopeArg>,
     /// Repair rounds for islands the gate reverted: 0 or 1 (overrides the preset).
@@ -539,11 +576,28 @@ fn build_preset(a: &MixArgs) -> Result<Preset> {
         Some(f) => load_preset(f)?,
         None => Preset::default(),
     };
-    for spec in &a.relative {
-        let t = Preset::parse_relative(spec).map_err(anyhow::Error::msg)?;
-        p.targets.retain(|x| !(x.signal == t.signal && x.stream == t.stream));
-        p.targets.push(t);
+    // Targets from the command line replace the preset's for the same signal and stream; two
+    // command-line targets for the same signal and stream are an error, not a silent choice.
+    let mut cli: Vec<deck_core::preset::Target> = Vec::new();
+    for f in &a.curve {
+        let text = read(f)?;
+        let json = f.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) || text.trim_start().starts_with('{');
+        cli.extend(Preset::curve_file(&text, json).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
     }
+    for spec in &a.relative {
+        cli.push(Preset::parse_relative(spec).map_err(anyhow::Error::msg)?);
+    }
+    for spec in &a.target {
+        cli.push(Preset::parse_profile_target(spec).map_err(anyhow::Error::msg)?);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for t in &cli {
+        if !seen.insert((t.signal.clone(), t.stream)) {
+            bail!("two targets for {} ({}) on the command line; give one", t.signal, t.stream.as_str());
+        }
+    }
+    p.targets.retain(|x| !seen.contains(&(x.signal.clone(), x.stream)));
+    p.targets.extend(cli);
     if let Some(s) = a.scope {
         p.mix.scope = match s {
             ScopeArg::Flagged => Scope::Flagged,
@@ -599,11 +653,16 @@ fn mix_summary(r: &deck_core::mix::MixReport) -> String {
     let mut s = String::new();
     let f = |v: Option<f64>| v.map(|x| format!("{x:.3}")).unwrap_or_else(|| "-".into());
     for t in &r.targets {
+        let how = match (&t.profile, t.kind) {
+            (Some(p), _) => format!("profile {p}"),
+            (None, deck_core::preset::TargetKind::Curve) => "curve".into(),
+            _ => format!("{:+}", t.delta),
+        };
+        let env = t.envelope.map(|[a, b]| format!(", envelope {a:.2} → {b:.2}")).unwrap_or_default();
         s.push_str(&format!(
-            "  {} ({}) {:+}: {} → {} → {}  band [{:.3}, {:.3}] {}\n",
+            "  {} ({}) {how}: {} → {} → {}  band [{:.3}, {:.3}] {}{env}\n",
             t.signal,
             t.stream.as_str(),
-            t.delta,
             f(t.original),
             f(t.post_transform),
             f(t.final_),
@@ -647,7 +706,8 @@ pub fn mix_cmd(a: MixArgs, lexargs: &LexArgs) -> Result<()> {
     let preset = build_preset(&a)?;
     let lex = lexargs.load()?;
     let src = read_input(&a.input)?;
-    let out = deck_mix::oneshot(&src, &lex, &cfg, &preset, &deck_mix::RunOptions { dry_run: a.dry_run }).map_err(anyhow::Error::msg)?;
+    let profiles = load_profiles(&preset, false)?;
+    let out = deck_mix::oneshot(&src, &lex, &cfg, &preset, &deck_mix::RunOptions { dry_run: a.dry_run, profiles }).map_err(anyhow::Error::msg)?;
     if !a.dry_run {
         write_out(a.out.as_deref(), &out.text)?;
     }
@@ -784,7 +844,13 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err("\"dry_run\" must be true or false".into()),
             };
-            let out = deck_mix::oneshot(text()?, lex, &cfg, &preset, &deck_mix::RunOptions { dry_run })?;
+            // The replay provider reads a file named in the request: not for another program to
+            // choose. It stays available on the command line.
+            if preset.provider.name == deck_core::preset::ProviderKind::Replay {
+                return Err("the replay provider is not available over --stdio".into());
+            }
+            let profiles = load_profiles(&preset, true).map_err(|e| e.to_string())?;
+            let out = deck_mix::oneshot(text()?, lex, &cfg, &preset, &deck_mix::RunOptions { dry_run, profiles })?;
             serde_json::to_value(out).map_err(|e| e.to_string())
         }
         // For front ends: what can be shown and set, without parsing CLI output.
@@ -813,7 +879,7 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
             }
             names.sort();
             for n in names {
-                match load_profile(&n) {
+                match load_stored_profile(&n) {
                     Ok(p) => out.push(json!({"name": n, "chapters": p.chapters.len()})),
                     Err(e) => out.push(json!({"name": n, "chapters": null, "error": e.to_string()})),
                 }
@@ -826,7 +892,7 @@ fn stdio_request(v: &Value, lex: &Lexicon, base_cfg: &Config) -> Result<Value, S
                 None | Some(Value::Null) => 10,
                 Some(x) => x.as_u64().ok_or("\"min_samples\" must be a whole number")? as usize,
             };
-            let prof = load_profile(name).map_err(|e| e.to_string())?;
+            let prof = load_stored_profile(name).map_err(|e| e.to_string())?;
             let r = deck_core::analyze(text()?, lex, &analysis_cfg(&cfg))?;
             let c = profile::compare(&r, &prof, min_samples)?;
             serde_json::to_value(c).map_err(|e| e.to_string())
@@ -881,4 +947,17 @@ pub fn stdio(lex: &LexArgs, config: Option<&Path>) -> Result<()> {
         out.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdio_profiles_are_named_never_pathed() {
+        for bad in ["../x", "..\\x", "C:\\Users\\x", "\\\\host\\share\\p", "x.json", ".hidden", "", "a/b", "a b"] {
+            let e = load_stored_profile(bad).unwrap_err().to_string();
+            assert!(e.contains("stored name only"), "{bad}: {e}");
+        }
+    }
 }

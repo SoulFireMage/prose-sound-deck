@@ -3,7 +3,7 @@
 
 use crate::g2p::{self, Suffix};
 use crate::phon::{self, parse_pron, Phone};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -72,7 +72,7 @@ pub struct Lexicon {
     pub hashes: AssetHashes,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AssetHashes {
     pub cmudict: String,
     pub concreteness: Option<String>,

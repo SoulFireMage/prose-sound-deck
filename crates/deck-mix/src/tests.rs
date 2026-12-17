@@ -86,7 +86,7 @@ fn caps_and_dry_run_make_no_calls() {
     assert_eq!(out.report.actual.calls, 0);
     assert!(out.report.islands.iter().all(|f| f.fate == "not_sent"));
     let mut r = Replay::from_json("[]").unwrap();
-    let dry = oneshot_with(CHAPTER, &lex(), &Config::default(), &preset(), &RunOptions { dry_run: true }, Some(&mut r)).unwrap();
+    let dry = oneshot_with(CHAPTER, &lex(), &Config::default(), &preset(), &RunOptions { dry_run: true, ..Default::default() }, Some(&mut r)).unwrap();
     assert!(dry.report.dry_run);
     assert_eq!(dry.report.estimate.calls, 1);
     assert!(dry.report.estimate.cost.is_some());
