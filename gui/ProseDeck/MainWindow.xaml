@@ -163,7 +163,7 @@
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,14,0">
                             <TextBlock Text="TARGET FOR THIS SIGNAL" Style="{StaticResource SectionTitle}" />
-                            <TextBlock x:Name="TargetLabel" Text="Select a signal" FontWeight="SemiBold" />
+                            <TextBlock x:Name="TargetLabel" Text="Select a signal" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <DockPanel Margin="0,6,0,0">
                                 <TextBlock x:Name="TargetValue" DockPanel.Dock="Right" Width="64" TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
                                 <Slider x:Name="TargetSlider" Minimum="-2" Maximum="2" TickFrequency="0.25" IsSnapToTickEnabled="True"

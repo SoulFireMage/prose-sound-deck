@@ -26,6 +26,7 @@
       "narration",
       "dialogue"
     ],
+    "stress_window_syllables": 30,
     "window_break_at": "scene",
     "window_stride": 8,
     "window_words": 8
@@ -15289,6 +15290,756 @@
             "p90": 0.400619,
             "samples": 9,
             "sd": 0.099346
+          }
+        }
+      }
+    },
+    "stress.ac2": {
+      "meta": {
+        "description": "Autocorrelation of syllable prominence at lag 2 (content words: primary 1, secondary 0.5, else 0; one-syllable function words 0; longer function words 0.5 on their primary stress, else 0). Null for a flat window or one under 4 syllables. Measured only (not a mix target).",
+        "direction": "a stronger two-syllable beat (da-DUM da-DUM)",
+        "family": "4 lexical stress regularity",
+        "grain": "syllable window (whole words, up to stress_window_syllables, disjoint)",
+        "id": "stress.ac2",
+        "n": "syllables",
+        "needs": "none",
+        "range": [
+          -1.0,
+          1.0
+        ],
+        "status": "experimental",
+        "streams": "all, narration, dialogue",
+        "tier": 1,
+        "unit": "autocorrelation"
+      },
+      "streams": {
+        "all": {
+          "samples": [
+            {
+              "coverage": {
+                "ambiguous": 6,
+                "dict": 24,
+                "guessed": 1,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                0,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                2
+              ],
+              "span": [
+                15,
+                154
+              ],
+              "value": -0.155053
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 23,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 29,
+              "paragraphs": [
+                1,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                6
+              ],
+              "span": [
+                157,
+                282
+              ],
+              "value": 0.028235
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 25,
+              "paragraphs": [
+                2,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                11
+              ],
+              "span": [
+                283,
+                406
+              ],
+              "value": 0.007757
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                13
+              ],
+              "span": [
+                415,
+                528
+              ],
+              "value": -0.019724
+            }
+          ],
+          "smoothed": [
+            -0.063409,
+            -0.039687,
+            0.017996,
+            -0.019724
+          ],
+          "summary": {
+            "max": 0.028235,
+            "mean": -0.034696,
+            "median": -0.005983,
+            "min": -0.155053,
+            "nulls": 0,
+            "p10": -0.114454,
+            "p90": 0.022092,
+            "samples": 4,
+            "sd": 0.082609
+          }
+        },
+        "dialogue": {
+          "summary": {
+            "max": null,
+            "mean": null,
+            "median": null,
+            "min": null,
+            "nulls": 0,
+            "p10": null,
+            "p90": null,
+            "samples": 0,
+            "sd": null
+          }
+        },
+        "narration": {
+          "samples": [
+            {
+              "coverage": {
+                "ambiguous": 5,
+                "dict": 19,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 22,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                1
+              ],
+              "span": [
+                15,
+                114
+              ],
+              "value": -0.092424
+            },
+            {
+              "coverage": {
+                "ambiguous": 7,
+                "dict": 22,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                6
+              ],
+              "span": [
+                178,
+                304
+              ],
+              "value": 0.045045
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                13
+              ],
+              "span": [
+                415,
+                528
+              ],
+              "value": -0.019724
+            }
+          ],
+          "smoothed": [
+            -0.092424,
+            0.045045,
+            -0.019724
+          ],
+          "summary": {
+            "max": 0.045045,
+            "mean": -0.022368,
+            "median": -0.019724,
+            "min": -0.092424,
+            "nulls": 0,
+            "p10": -0.077884,
+            "p90": 0.032091,
+            "samples": 3,
+            "sd": 0.068773
+          }
+        }
+      }
+    },
+    "stress.ac3": {
+      "meta": {
+        "description": "Like stress.ac2, at lag 3 (null under 5 syllables).",
+        "direction": "a stronger three-syllable beat (DUM-da-da DUM-da-da)",
+        "family": "4 lexical stress regularity",
+        "grain": "syllable window (whole words, up to stress_window_syllables, disjoint)",
+        "id": "stress.ac3",
+        "n": "syllables",
+        "needs": "none",
+        "range": [
+          -1.0,
+          1.0
+        ],
+        "status": "experimental",
+        "streams": "all, narration, dialogue",
+        "tier": 1,
+        "unit": "autocorrelation"
+      },
+      "streams": {
+        "all": {
+          "samples": [
+            {
+              "coverage": {
+                "ambiguous": 6,
+                "dict": 24,
+                "guessed": 1,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                0,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                2
+              ],
+              "span": [
+                15,
+                154
+              ],
+              "value": 0.014027
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 23,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 29,
+              "paragraphs": [
+                1,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                6
+              ],
+              "span": [
+                157,
+                282
+              ],
+              "value": -0.017338
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 25,
+              "paragraphs": [
+                2,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                11
+              ],
+              "span": [
+                283,
+                406
+              ],
+              "value": 0.078175
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                13
+              ],
+              "span": [
+                415,
+                528
+              ],
+              "value": 0.156805
+            }
+          ],
+          "smoothed": [
+            -0.001655,
+            0.024955,
+            0.030418,
+            0.156805
+          ],
+          "summary": {
+            "max": 0.156805,
+            "mean": 0.057917,
+            "median": 0.046101,
+            "min": -0.017338,
+            "nulls": 0,
+            "p10": -0.007928,
+            "p90": 0.133216,
+            "samples": 4,
+            "sd": 0.076982
+          }
+        },
+        "dialogue": {
+          "summary": {
+            "max": null,
+            "mean": null,
+            "median": null,
+            "min": null,
+            "nulls": 0,
+            "p10": null,
+            "p90": null,
+            "samples": 0,
+            "sd": null
+          }
+        },
+        "narration": {
+          "samples": [
+            {
+              "coverage": {
+                "ambiguous": 5,
+                "dict": 19,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 22,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                1
+              ],
+              "span": [
+                15,
+                114
+              ],
+              "value": -0.04697
+            },
+            {
+              "coverage": {
+                "ambiguous": 7,
+                "dict": 22,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                6
+              ],
+              "span": [
+                178,
+                304
+              ],
+              "value": 0.027027
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                13
+              ],
+              "span": [
+                415,
+                528
+              ],
+              "value": 0.156805
+            }
+          ],
+          "smoothed": [
+            -0.04697,
+            0.027027,
+            0.156805
+          ],
+          "summary": {
+            "max": 0.156805,
+            "mean": 0.045621,
+            "median": 0.027027,
+            "min": -0.04697,
+            "nulls": 0,
+            "p10": -0.032171,
+            "p90": 0.130849,
+            "samples": 3,
+            "sd": 0.103152
+          }
+        }
+      }
+    },
+    "stress.npvi": {
+      "meta": {
+        "description": "Normalised pairwise variability of the gaps between beats (syllables of prominence 0.5 or more): 0 is a perfectly even beat. Function words are demoted; names keep their stress; pronunciations may be guessed (see coverage). A run's final window is kept if it holds at least half the window; a word longer than the window is a window of its own. Null with fewer than three gaps. Measured only (not a mix target).",
+        "direction": "more uneven gaps between stressed syllables",
+        "family": "4 lexical stress regularity",
+        "grain": "syllable window (whole words, up to stress_window_syllables, disjoint)",
+        "id": "stress.npvi",
+        "n": "syllables",
+        "needs": "none",
+        "range": [
+          0.0,
+          200.0
+        ],
+        "status": "experimental",
+        "streams": "all, narration, dialogue",
+        "tier": 1,
+        "unit": "nPVI"
+      },
+      "streams": {
+        "all": {
+          "samples": [
+            {
+              "coverage": {
+                "ambiguous": 6,
+                "dict": 24,
+                "guessed": 1,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                0,
+                1
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                2
+              ],
+              "span": [
+                15,
+                154
+              ],
+              "value": 43.111111
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 23,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 29,
+              "paragraphs": [
+                1,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                3,
+                6
+              ],
+              "span": [
+                157,
+                282
+              ],
+              "value": 46.547619
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 25,
+              "paragraphs": [
+                2,
+                4
+              ],
+              "scene": 0,
+              "sentences": [
+                6,
+                11
+              ],
+              "span": [
+                283,
+                406
+              ],
+              "value": 16.904762
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                13
+              ],
+              "span": [
+                415,
+                528
+              ],
+              "value": 59.5671
+            }
+          ],
+          "smoothed": [
+            44.829365,
+            35.521164,
+            31.726191,
+            59.5671
+          ],
+          "summary": {
+            "max": 59.5671,
+            "mean": 41.532648,
+            "median": 44.829365,
+            "min": 16.904762,
+            "nulls": 0,
+            "p10": 24.766667,
+            "p90": 55.661256,
+            "samples": 4,
+            "sd": 17.883099
+          }
+        },
+        "dialogue": {
+          "summary": {
+            "max": null,
+            "mean": null,
+            "median": null,
+            "min": null,
+            "nulls": 0,
+            "p10": null,
+            "p90": null,
+            "samples": 0,
+            "sd": null
+          }
+        },
+        "narration": {
+          "samples": [
+            {
+              "coverage": {
+                "ambiguous": 5,
+                "dict": 19,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 22,
+              "paragraphs": [
+                0,
+                0
+              ],
+              "scene": 0,
+              "sentences": [
+                0,
+                1
+              ],
+              "span": [
+                15,
+                114
+              ],
+              "value": 41.333333
+            },
+            {
+              "coverage": {
+                "ambiguous": 7,
+                "dict": 22,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                2,
+                2
+              ],
+              "scene": 0,
+              "sentences": [
+                4,
+                6
+              ],
+              "span": [
+                178,
+                304
+              ],
+              "value": 46.931217
+            },
+            {
+              "coverage": {
+                "ambiguous": 8,
+                "dict": 21,
+                "guessed": 0,
+                "missing": 0,
+                "override": 0,
+                "reconstructed": 0
+              },
+              "n": 30,
+              "paragraphs": [
+                5,
+                5
+              ],
+              "scene": 1,
+              "sentences": [
+                12,
+                13
+              ],
+              "span": [
+                415,
+                528
+              ],
+              "value": 59.5671
+            }
+          ],
+          "smoothed": [
+            41.333333,
+            46.931217,
+            59.5671
+          ],
+          "summary": {
+            "max": 59.5671,
+            "mean": 49.277217,
+            "median": 46.931217,
+            "min": 41.333333,
+            "nulls": 0,
+            "p10": 42.45291,
+            "p90": 57.039923,
+            "samples": 3,
+            "sd": 9.340522
           }
         }
       }

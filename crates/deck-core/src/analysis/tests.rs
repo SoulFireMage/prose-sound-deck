@@ -310,3 +310,116 @@ fn ornament_densities() {
     approx(one(&r, "orn.adv_density"), 20.0);
     approx(one(&r, "orn.manner_adv_density"), 10.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Family 4: stress regularity
+// ---------------------------------------------------------------------------------------------
+
+fn verse_lex() -> Lexicon {
+    Lexicon::from_cmudict("the DH AH0\nof AH1 V\nabout AH0 B AW1 T\nwithout W IH0 TH AW1 T\nlemonade L EH2 M AH0 N EY1 D\ninto IH2 N T UW1\nhuge HH Y UW1 JH\nsupercalifragilistic S UW2 P ER0 K AE2 L AH0 F R AE2 JH AH0 L IH0 S T IH1 K AH0 L\ncat K AE1 T\ndog D AO1 G\nrat R AE1 T\nbat B AE1 T\nhill HH IH1 L\nmill M IH1 L\nwater W AO1 T ER0\nyellow Y EH1 L OW0\n")
+        .unwrap()
+}
+
+#[test]
+fn stress_measures_by_hand() {
+    use super::stress::{autocorr, npvi};
+    // da-DUM ×4: gaps 2, 2, 2 → nPVI 0; lag 2 matches perfectly, lag 3 is opposite.
+    let iamb = [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+    approx(npvi(&iamb), 0.0);
+    // mean 0.5, deviations ±0.5: lag 2 → 6 × 0.25 / (8 × 0.25) = 0.75; lag 3 → −5 × 0.25 / 2 = −0.625.
+    approx(autocorr(&iamb, 2), 0.75);
+    approx(autocorr(&iamb, 3), -0.625);
+    // Beats at 0, 1, 3, 6: gaps 1, 2, 3 → (|1−2|/1.5 + |2−3|/2.5) / 2 × 100.
+    let x = [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    approx(npvi(&x), 100.0 * (1.0 / 1.5 + 1.0 / 2.5) / 2.0);
+    // Too few gaps, or a flat window: null, not zero.
+    assert_eq!(npvi(&[1.0, 0.0, 1.0, 0.0, 1.0]), None);
+    assert_eq!(autocorr(&[1.0; 10], 2), None);
+}
+
+#[test]
+fn a_regular_beat_reads_as_regular_and_function_words_are_demoted() {
+    let c = Config { stress_window_syllables: 12, ..cfg() };
+    // the CAT the DOG …: one-syllable function words demoted → 0 1 0 1 …
+    let r = analyze("the cat the dog the rat the bat the hill the mill", &verse_lex(), &c).unwrap();
+    approx(one(&r, "stress.npvi"), 0.0);
+    assert!(one(&r, "stress.ac2").unwrap() > 0.7);
+    assert!(one(&r, "stress.ac3").unwrap() < 0.0);
+    // CAT of the DOG of the …: a three-syllable beat.
+    let r = analyze("cat of the dog of the rat of the bat of the", &verse_lex(), &c).unwrap();
+    approx(one(&r, "stress.npvi"), 0.0);
+    assert!(one(&r, "stress.ac3").unwrap() > 0.5, "{:?}", one(&r, "stress.ac3"));
+    assert!(one(&r, "stress.ac2").unwrap() < 0.0);
+}
+
+#[test]
+fn stress_windows_are_disjoint_and_break_at_unpronounceable_words() {
+    let c = Config { stress_window_syllables: 8, ..cfg() };
+    // 16 syllables of two-syllable words → two disjoint windows of 8.
+    let r = analyze("water yellow water yellow water yellow water yellow", &verse_lex(), &c).unwrap();
+    let s = &r.signals["stress.ac2"].streams["all"].samples;
+    assert_eq!(s.len(), 2);
+    assert_eq!((s[0].n, s[1].n), (8, 8));
+    assert!(s[0].span[1] <= s[1].span[0], "windows overlap");
+    // A number has no pronunciation and splits the run: 6 + 6 syllables, each kept (≥ half of 8),
+    // and neither window's span contains the number.
+    let text = "the cat the dog the rat 1999 the bat the hill the mill";
+    let r = analyze(text, &verse_lex(), &c).unwrap();
+    let s = &r.signals["stress.ac2"].streams["all"].samples;
+    assert_eq!(s.len(), 2);
+    assert_eq!((s[0].n, s[1].n), (6, 6));
+    let num = text.find("1999").unwrap();
+    assert!(s[0].span[1] <= num && s[1].span[0] >= num + 4, "{:?} {:?}", s[0].span, s[1].span);
+}
+
+#[test]
+fn stress_windows_never_split_a_word_and_drop_short_tails() {
+    let c = Config { stress_window_syllables: 9, ..cfg() };
+    // Two-syllable words: a window closes at 8 rather than split the fifth word; the last two
+    // words (4 syllables) are under half of 9 and dropped.
+    let r = analyze("water yellow water yellow water yellow", &verse_lex(), &c).unwrap();
+    let s = &r.signals["stress.ac2"].streams["all"].samples;
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].n, 8);
+    // A window closed early before a long word is kept even under half the size; the long word
+    // (9 syllables, over the window of 8) is a window of its own.
+    let c8 = Config { stress_window_syllables: 8, ..cfg() };
+    let r = analyze("the cat huge supercalifragilistic", &verse_lex(), &c8).unwrap();
+    let s = &r.signals["stress.ac2"].streams["all"].samples;
+    assert_eq!(s.iter().map(|x| x.n).collect::<Vec<_>>(), vec![3, 9]);
+    // Too short for any window at all.
+    let r = analyze("the cat", &verse_lex(), &c).unwrap();
+    assert!(r.signals["stress.ac2"].streams["all"].samples.is_empty());
+}
+
+#[test]
+fn stress_smoothing_stays_inside_an_unbroken_stretch() {
+    // Two segments split by a number: smoothing over 3 must not mix their values.
+    let c = Config { stress_window_syllables: 8, smooth: 3, ..cfg() };
+    let r = analyze("the cat the dog the rat the bat 1999 cat of the dog of the rat of", &verse_lex(), &c).unwrap();
+    let series = &r.signals["stress.ac2"].streams["all"];
+    assert_eq!(series.samples.len(), 2);
+    let raw: Vec<Option<f64>> = series.samples.iter().map(|s| s.value).collect();
+    assert_eq!(series.smoothed, raw);
+}
+
+#[test]
+fn prominence_follows_stress_digits_and_demotes_function_words() {
+    // lemonade (content): secondary 0.5, unstressed 0, primary 1. about (function): 0, 0.5.
+    // the (function, one syllable): 0. Window: 0.5 0 1 | 0 0.5 | 0 | 0.5 0 1 → beats at 0, 2, 4,
+    // 6, 8: four even gaps → nPVI 0.
+    let c = Config { stress_window_syllables: 9, ..cfg() };
+    let r = analyze("lemonade about the lemonade", &verse_lex(), &c).unwrap();
+    let s = &r.signals["stress.npvi"].streams["all"].samples;
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].n, 9);
+    approx(s[0].value, 0.0);
+    // The exact prominences: lag-2 autocorrelation of 0.5 0 1 0 0.5 0 0.5 0 1.
+    approx(one(&r, "stress.ac2"), super::stress::autocorr(&[0.5, 0.0, 1.0, 0.0, 0.5, 0.0, 0.5, 0.0, 1.0], 2).unwrap());
+    // A function word's secondary stress counts 0, its primary 0.5 (into: IH2 N T UW1 → 0 0.5).
+    let r = analyze("lemonade into lemonade", &verse_lex(), &Config { stress_window_syllables: 8, ..cfg() }).unwrap();
+    approx(one(&r, "stress.ac2"), super::stress::autocorr(&[0.5, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0], 2).unwrap());
+    // Without its 0.5 on "about", the gap pattern changes: beats 0, 2, 6, 8 → gaps 2, 4, 2.
+    let r = analyze("lemonade the the the lemonade", &verse_lex(), &c).unwrap();
+    approx(one(&r, "stress.npvi"), 100.0 * (2.0 / 3.0 + 2.0 / 3.0) / 2.0);
+}

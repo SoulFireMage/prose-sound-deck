@@ -613,9 +613,18 @@ fn advice(signal: &str, up: bool) -> &'static str {
         ("word.syllables_mean", false) => "Prefer short, plain words over long Latinate ones.",
         ("word.mono_frac", true) => "Use more one-syllable words.",
         ("word.mono_frac", false) => "Use fewer one-syllable words; more varied word lengths.",
+        ("stress.npvi", false) => "Even out the rhythm: space the stressed syllables more regularly, so the sentences fall into a steadier beat.",
+        ("stress.npvi", true) => "Break up the rhythm: vary the spacing of stressed syllables, so the prose does not fall into a beat.",
+        ("stress.ac2", true) => "Lean towards a da-DUM da-DUM rhythm, alternating light and stressed syllables.",
+        ("stress.ac2", false) => "Avoid a sing-song da-DUM da-DUM rhythm; vary the stress pattern.",
+        ("stress.ac3", true) => "Lean towards a rolling DUM-da-da rhythm (two light syllables between stresses).",
+        ("stress.ac3", false) => "Avoid a rolling DUM-da-da rhythm; vary the stress pattern.",
         _ => "Adjust the prose in the requested direction.",
     }
 }
+
+/// Signal prefixes never used as collateral-drift monitors (experimental, unvalidated).
+const NOT_MONITORED: [&str; 4] = ["stress.", "syntax.depth", "syntax.subord_frac", "syntax.root_pos"];
 
 /// A short plain name for a signal, for the brief and the notes.
 fn label(signal: &str) -> String {
@@ -632,6 +641,9 @@ fn label(signal: &str) -> String {
         "sound.consonance" => "repeated final consonants (consonance)",
         "word.syllables_mean" => "syllables per word",
         "word.mono_frac" => "the share of one-syllable words",
+        "stress.npvi" => "the unevenness of the gaps between stressed syllables",
+        "stress.ac2" => "the strength of a two-syllable beat",
+        "stress.ac3" => "the strength of a three-syllable beat",
         "sentence.length" => "sentence length (words)",
         "sentence.contrast" => "the change in length between neighbouring sentences",
         "pause.density" => "pauses per 100 words",
@@ -915,6 +927,10 @@ pub(crate) fn plan_inner(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset
     for (id, sig) in &report_original.signals {
         for stream in [Stream::All, Stream::Narration, Stream::Dialogue] {
             if !sig.streams.contains_key(stream.as_str()) || target_keys.contains(&(id.to_string(), stream)) {
+                continue;
+            }
+            // Measures added in P4 are unvalidated experiments: they never veto a rewrite.
+            if NOT_MONITORED.iter().any(|p| id.starts_with(p)) {
                 continue;
             }
             let v = values(&report_original, id, stream);
@@ -1245,8 +1261,8 @@ pub(crate) fn plan_inner(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset
     if targets.iter().any(|t| t.envelope.is_some()) {
         brief.push_str("- Keep the natural variation: do not even everything out to the average; strong passages may stay strong.\n");
     }
-    if targets.iter().any(|t| t.signal.starts_with("sound.") || t.signal.starts_with("word.")) {
-        warnings.push("sound and word-weight targets are hard for a model to hit by instruction; expect more reverts".into());
+    if targets.iter().any(|t| t.signal.starts_with("sound.") || t.signal.starts_with("word.") || t.signal.starts_with("stress.")) {
+        warnings.push("sound, rhythm and word-weight targets are hard for a model to hit by instruction; expect more reverts".into());
     }
     Ok(Plan {
         preset: preset.clone(),

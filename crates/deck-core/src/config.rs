@@ -62,9 +62,14 @@ pub struct Config {
     pub echo_near_max: usize,
     pub echo_far_max: usize,
     pub pause_weights: PauseWeights,
+    /// Syllables per disjoint window for the stress-regularity signals (family 4).
+    pub stress_window_syllables: usize,
     /// Include per-sample arrays in the output (false = summaries only).
     pub include_samples: bool,
 }
+
+/// The spec's stress window (§6, family 4).
+pub const STRESS_WINDOW: usize = 30;
 
 impl Default for Config {
     fn default() -> Self {
@@ -86,6 +91,7 @@ impl Default for Config {
             echo_near_max: 30,
             echo_far_max: 300,
             pause_weights: PauseWeights::default(),
+            stress_window_syllables: STRESS_WINDOW,
             include_samples: true,
         }
     }
@@ -108,6 +114,9 @@ impl Config {
         if !(self.echo_near_min <= self.echo_near_max && self.echo_near_max < self.echo_far_max) {
             return Err("echo bands must satisfy echo_near_min <= echo_near_max < echo_far_max".into());
         }
+        if !(8..=500).contains(&self.stress_window_syllables) {
+            return Err("stress_window_syllables must be between 8 and 500".into());
+        }
         if self.streams.is_empty() {
             return Err("at least one stream is required".into());
         }
@@ -124,7 +133,13 @@ impl Config {
         c.streams = Vec::new();
         c.signals = Vec::new();
         c.include_samples = true;
-        serde_json::to_string(&c).unwrap_or_default()
+        let s = serde_json::to_string(&c).unwrap_or_default();
+        // Keys added after profiles were first saved leave the hash alone at their default, so
+        // profiles built before them still match (field order is kept: only the key goes).
+        if c.stress_window_syllables == STRESS_WINDOW {
+            return s.replacen(&format!(",\"stress_window_syllables\":{STRESS_WINDOW}"), "", 1);
+        }
+        s
     }
 
     pub fn wants(&self, id: &str) -> bool {
@@ -135,6 +150,16 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stress_window_at_its_default_leaves_the_configuration_hash_alone() {
+        // The key as it was before stress_window_syllables existed.
+        let before = r#""pause_weights":{"comma":1.0,"semicolon":1.5,"colon":1.5,"dash":1.5,"paren":1.0,"ellipsis":1.0},"include_samples":true}"#;
+        assert!(Config::default().analysis_key().ends_with(before), "{}", Config::default().analysis_key());
+        let c = Config { stress_window_syllables: 24, ..Config::default() };
+        assert!(c.analysis_key().contains(r#""stress_window_syllables":24"#));
+        assert!(Config { stress_window_syllables: 4, ..Config::default() }.validate().is_err());
+    }
 
     #[test]
     fn pause_weights_must_be_finite() {

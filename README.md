@@ -13,6 +13,7 @@ It is also a **prose mixer**: put a chapter in, set sliders, get a changed chapt
 | **P2** | Windows desktop app (`gui/ProseDeck`) | **Built** |
 | **P2** | Native POS tagger, POS-checked transforms, families 9, 11b and 13, `correlate` | **Built**; fiction benchmark run, fiction-trained model optional and non-commercial (see below) |
 | **P3** | Review mode (in the desktop app), profile and curve targets | **Built**: targets, review mode, the judge, `deck apply` and the review screen |
+| **P4** | Experiments: stress rhythm (family 4), spaCy sentence structure (families 7 and 8) | **In progress**: stress rhythm built (experimental) |
 | Later | Local web viewer (`deck serve`) | Deferred |
 
 The core crate makes no network, LLM or file calls: analysis, transforms, planning, prompts and the score gate are deterministic. Only `deck-mix` talks to a model.
@@ -106,8 +107,29 @@ The `document` block of the output lists the most frequent **guessed** pronuncia
 | Parallelism (P2, POS) | `syntax.pos_parallel`: how alike a sentence's opening word-class pattern is to the previous one's | sentence |
 | Rhetorical echo (P2, experimental) | `echo.anaphora` `echo.epistrophe`: shared opening or closing words with the previous sentence | sentence |
 | Ornament (P2, POS) | `orn.adj_density` `orn.adv_density` `orn.manner_adv_density` (experimental): per 100 content words | passage |
+| Stress rhythm (P4, experimental) | `stress.npvi` (how uneven the gaps between stressed syllables are) `stress.ac2` (two-syllable beat) `stress.ac3` (three-syllable beat) | disjoint 30-syllable window |
 
 `deck signals` gives the exact definition of each. Signals are computed for three **streams**: `all`, `narration` and `dialogue`. Filtered streams never bridge excluded text unless `stream_bridge = true`.
+
+### Stress rhythm (P4, experimental)
+
+Each syllable gets a prominence from the dictionary's stress marks: in a content word, primary stress 1, secondary 0.5, unstressed 0. A one-syllable function word (*the, of, and*) counts as unstressed, and a longer one (*about, into*) 0.5 on its main stress and 0 elsewhere. Pronunciations come from the usual chain, so a word outside the dictionary may have a guessed stress (the coverage says so). Names keep their stress, unlike in the sound-recurrence signals: a name is part of the rhythm.
+
+Windows are disjoint and made of whole words, up to 30 syllables (`stress_window_syllables`; a single longer word is a window of its own); the last window of a stretch is kept if it holds at least half that. A number or other word with no pronunciation breaks the run, as do scenes and excluded material, and smoothing never averages across a break. In each window, `stress.ac2` and `stress.ac3` are the autocorrelation of the prominence sequence two and three syllables apart (null for a flat window, or one shorter than the lag plus two), and `stress.npvi` is the normalised pairwise variability of the gaps between beats (syllables of 0.5 or more): 0 for a perfectly even beat, null with fewer than three gaps.
+
+Like every experimental signal, these are measured only: they cannot be mix targets yet. Unlike the P2 experimental signals, the P4 ones are also left out of the mixer's collateral-drift checks, so they never veto a rewrite.
+
+A known limit: the stress signals' smoothing respects these breaks (the other windowed signals smooth within a scene), but for every windowed signal, profile statistics (lag-1 autocorrelation, spike runs) and the desktop app's waveform and outlier steps join consecutive samples within a scene, across a dialogue gap or a number.
+
+A sanity check, using text written for it and one of the author's chapters in three drafts (medians):
+
+| Text | `npvi` | `ac2` | `ac3` |
+|---|---|---|---|
+| Iambic verse (*da-DUM*) | 16 | +0.70 | −0.63 |
+| Dactylic verse (*DUM-da-da*) | 32 | −0.34 | +0.54 |
+| Chapter prose, narration (three drafts) | 51–55 | −0.09 to −0.04 | −0.03 to 0.00 |
+
+On these samples the measures tell metre from prose and one metre from another. Whether readers hear the differences *within* prose is not yet shown: the spec keeps them experimental until a blinded reader test (about 30 matched pairs) says they do.
 
 ### How it works
 - **Preprocessing:** Markdown is removed with an offset map back to the original bytes. The sentence segmenter is fiction-aware: `"Really?" Mara asked.` is one sentence, `"Leave." She sighed.` is two, and interrupted speech, abbreviations and initials are handled. British single-quote dialogue is resolved against apostrophes, in auto mode per paragraph as well.

@@ -1,0 +1,13 @@
+Confirm P4a fixes (Prose Sound Deck stress rhythm). Your re-check: debate/reviews/p4a_recheck_astra.md. Updated diff: debate/reviews/p4a_diff.txt; file crates/deck-core/src/analysis/stress.rs.
+
+RULES (strict): run NO commands; only read files. Do NOT open trials/ or assets/. Do not quote chapter text. IGNORE crates/deck-core/src/analysis/deps.rs, crates/deck-cli/src/deps.rs and scripts/deps_spacy.py (next piece, not wired in).
+
+CHANGES:
+1. Snapshot regenerated after the catalogue edits (all tests pass with the real dictionary).
+2. The half-window rule applies only to a segment's final window; a window closed early before a long word is always kept (empty ones never emitted). Test: "the cat huge <9-syllable word>" at size 8 gives windows of 3 and 9 syllables.
+3. Not changed, documented instead (README "A known limit"): profile lag-1 autocorrelation, spike runs and the app's waveform/outlier steps join consecutive samples within a scene. This is pre-existing and shared by every windowed signal (word windows break at the same runs); changing it means a segment field on every sample and different profile numbers for all signals, which is out of scope for this experiment.
+4. App: the target label wraps and carries "· experimental: measured only, not a mix target yet"; the value box shows "—".
+5. Catalogue: half-window rule, the oversized-word rule and guessed pronunciations; README the same, and states that only the P4 experimental signals are kept out of collateral-drift checks.
+6. Tests pin exact prominences through ac2 (secondary content stress 0.5; a function word's secondary 0 and primary 0.5).
+
+TASK: confirm, and check these changes for anything new. Short numbered list, then one line: "Clear to commit" or "Fix first".

@@ -1,0 +1,14 @@
+Re-check P4a of Prose Sound Deck (experimental stress-rhythm signals). Your previous reviews: debate/reviews/p4a_astra.md and debate/reviews/p4a_neon.md. Updated diff: debate/reviews/p4a_diff.txt; new file crates/deck-core/src/analysis/stress.rs.
+
+RULES (strict): run NO commands; only read files. Do NOT open trials/ or assets/. Do not quote chapter text. IGNORE crates/deck-core/src/analysis/deps.rs, crates/deck-cli/src/deps.rs and scripts/deps_spacy.py: they are the next piece (P4b), not wired in or compiled yet.
+
+CHANGES:
+- Experimental signals stay measured only (the existing rule, which the P2 experimental signals already follow): preset validation still refuses them as targets. The desktop app now disables the target slider for any experimental signal ("measured only (experimental)"), fixing the same pre-existing problem for echo.anaphora/epistrophe and orn.manner_adv_density. The mixer's stress advice and labels stay for when they are promoted.
+- Windows are whole words: a window closes before the word that would take it past stress_window_syllables (a single longer word forms its own window); a final short window is kept if >= half the size. No two spans overlap (checked on the regenerated snapshot, every stream); coverage counts each word once. New tests: a word that would straddle the boundary, a dropped short tail, a too-short text, n and spans around an unpronounceable number.
+- Smoothing groups by unbroken segment (run split at unpronounceable words), so it never averages across scenes, paragraph breaks (when configured), excluded material or a number. Test added.
+- mix.rs: NOT_MONITORED keeps stress.* (and the coming syntax.depth/depth_resid/subord_frac/root_pos) out of collateral-drift monitors, so existing mixes behave as before. The other experimental signals (P2) keep their existing monitoring unchanged.
+- Names keep their stress (a name is part of the rhythm), documented in stress.rs, the catalogue and README.
+- README and catalogue: whole-word windows, the half-window rule, guessed pronunciations, ACF null rules (under lag+2 syllables), the function-word rule (longer function words 0.5 on the primary stress only), "on these samples" for the sanity table (numbers re-run).
+- deck analyze gains --stress-window-syllables. Test added for secondary stress and longer function words.
+
+TASK: confirm each of your findings, and look for anything new these changes introduced. Numbered list (blocker / should-fix / minor) with file:line, then one line: "Clear to commit" or "Fix first".

@@ -10,6 +10,8 @@ use rust_stemmers::{Algorithm, Stemmer};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod stress;
+
 pub const SCHEMA: &str = "prosedeck.analysis/0.1";
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +133,9 @@ pub fn analyze(src: &str, lex: &Lexicon, cfg: &Config) -> Result<Report, String>
             put(id, stream, series);
         }
         for (id, series) in ornament(&ctx, stream) {
+            put(id, stream, series);
+        }
+        for (id, series) in stress::stress(&ctx, stream) {
             put(id, stream, series);
         }
         if stream == Stream::All {

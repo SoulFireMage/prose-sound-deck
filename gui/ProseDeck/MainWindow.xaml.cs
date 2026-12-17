@@ -439,6 +439,14 @@ public partial class MainWindow : Window
         _settingSlider = true;
         TargetSlider.Value = _targets.GetValueOrDefault(key);
         _settingSlider = false;
+        // Experimental signals are measured only: the engine refuses them as mix targets.
+        if (_selected.Status == "experimental")
+        {
+            TargetSlider.IsEnabled = false;
+            TargetLabel.Text = Pretty(key) + " · experimental: measured only, not a mix target yet";
+            TargetValue.Text = "—";
+            return;
+        }
         TargetSlider.IsEnabled = true;
         TargetValue.Text = TargetSlider.Value == 0 ? "off" : Fmt(TargetSlider.Value) + " σ";
     }

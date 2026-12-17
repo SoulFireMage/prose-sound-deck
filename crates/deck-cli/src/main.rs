@@ -220,6 +220,9 @@ struct AnalyzeArgs {
     smooth: Option<usize>,
     #[arg(long)]
     contrast_window: Option<usize>,
+    /// Syllables per window for the stress-rhythm signals (default 30).
+    #[arg(long)]
+    stress_window_syllables: Option<usize>,
     /// Keep proper nouns in recurrence, syllable, echo and concreteness signals.
     #[arg(long)]
     include_names: bool,
@@ -425,6 +428,7 @@ fn build_config(a: &AnalyzeArgs) -> Result<Config> {
     set!(page_window_words);
     set!(smooth);
     set!(contrast_window);
+    set!(stress_window_syllables);
     if let Some(b) = a.window_break_at {
         cfg.window_break_at = match b {
             BreakArg::Scene => BreakAt::Scene,

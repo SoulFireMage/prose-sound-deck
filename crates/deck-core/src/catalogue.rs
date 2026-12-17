@@ -65,6 +65,18 @@ pub const CATALOGUE: &[SignalMeta] = &[
     m("sound.alliteration", "3 consonant percussion", "R", Some(0.0), Some(1.0), "more alliteration on stressed syllables", W, "eligible word pairs", ANY, "Distance-weighted matching of stressed-syllable onsets: full cluster = 1, first phoneme only = 0.5."),
     m("sound.alliteration_initial", "3 consonant percussion", "R", Some(0.0), Some(1.0), "more word-initial consonant repetition", W, "eligible word pairs", ANY, "Baseline: distance-weighted matching of word-initial consonant phonemes."),
     m("sound.consonance", "3 consonant percussion", "R", Some(0.0), Some(1.0), "more repeated word-final consonants", W, "eligible word pairs", ANY, "Distance-weighted matching of word-final consonant phonemes."),
+    SignalMeta {
+        status: "experimental",
+        ..m("stress.npvi", "4 lexical stress regularity", "nPVI", Some(0.0), Some(200.0), "more uneven gaps between stressed syllables", "syllable window (whole words, up to stress_window_syllables, disjoint)", "syllables", ANY, "Normalised pairwise variability of the gaps between beats (syllables of prominence 0.5 or more): 0 is a perfectly even beat. Function words are demoted; names keep their stress; pronunciations may be guessed (see coverage). A run's final window is kept if it holds at least half the window; a word longer than the window is a window of its own. Null with fewer than three gaps. Measured only (not a mix target).")
+    },
+    SignalMeta {
+        status: "experimental",
+        ..m("stress.ac2", "4 lexical stress regularity", "autocorrelation", Some(-1.0), Some(1.0), "a stronger two-syllable beat (da-DUM da-DUM)", "syllable window (whole words, up to stress_window_syllables, disjoint)", "syllables", ANY, "Autocorrelation of syllable prominence at lag 2 (content words: primary 1, secondary 0.5, else 0; one-syllable function words 0; longer function words 0.5 on their primary stress, else 0). Null for a flat window or one under 4 syllables. Measured only (not a mix target).")
+    },
+    SignalMeta {
+        status: "experimental",
+        ..m("stress.ac3", "4 lexical stress regularity", "autocorrelation", Some(-1.0), Some(1.0), "a stronger three-syllable beat (DUM-da-da DUM-da-da)", "syllable window (whole words, up to stress_window_syllables, disjoint)", "syllables", ANY, "Like stress.ac2, at lag 3 (null under 5 syllables).")
+    },
     m("word.syllables_mean", "5 syllabic weight", "syllables", Some(1.0), None, "longer words", W, "content words", ANY, "Mean syllables per content word."),
     m("word.mono_frac", "5 syllabic weight", "fraction", Some(0.0), Some(1.0), "more one-syllable words", W, "words with a pronunciation", ANY, "One-syllable words as a share of all words."),
     m("sentence.length", "6 sentence shape", "words", Some(1.0), None, "longer sentences", "sentence", "words", ANY, "Words per sentence."),
