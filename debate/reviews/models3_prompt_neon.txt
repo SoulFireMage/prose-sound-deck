@@ -1,0 +1,12 @@
+Third round on one change to Prose Sound Deck (Rust engine plus WPF app): pick lists of models with live prices. Read-only: run no commands, change nothing, do not open trials/ or assets/, do not quote chapter text.
+
+Read debate/reviews/models_review.diff (the whole change as it now stands), then the changed files. Round two's findings are in debate/reviews/models2_astra.md and debate/reviews/models2_neon.md. All were accepted:
+- OpenRouter requests carry provider.max_price (prompt, completion, request 0) whenever the run has prices, so a dearer host is refused.
+- Anthropic's server-side fallback is off when a cost cap is set; without one, usage.iterations is priced attempt by attempt, or the cost is unknown.
+- Key checks look at decoded JSON, use credential headers only, and cover saved lists.
+- Direct accounts' lists are asked for again on every switch to them; an error drops the list in memory.
+- Saved lists meet the same id and effort rules as new ones.
+- The waiting state (company chosen, no model) no longer returns early: the unlisted model is re-checked against each new list, and an intentional empty choice survives even if the company goes.
+- One price formatter with up to six places; dated Anthropic ids share the built-in price lookup; the long-prompt note is gone from the app.
+
+Check that each fix works and look for anything the fixes broke. Report only real defects a user could hit, with file, line, the exact failing sequence and a fix, by severity. Not wanted: hypotheticals that need a provider to act maliciously or a hand-edited cache file. End with one line: "Clear to commit" or "Not clear: <why>".

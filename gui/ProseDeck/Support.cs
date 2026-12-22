@@ -80,7 +80,11 @@ public sealed class Settings
 {
     public string Provider { get; set; } = "anthropic";
     public Dictionary<string, string> Models { get; set; } = [];
+    /// <summary>By "account:model id": the prices in and out typed for a model the list lacks. An earlier
+    /// version saved prices by account alone; those are not used, since they name no model.</summary>
     public Dictionary<string, string[]> Prices { get; set; } = [];
+    /// <summary>The model last chosen from each company, to come back to.</summary>
+    public Dictionary<string, string> CompanyModels { get; set; } = [];
     public string Effort { get; set; } = "low";
     public string Scope { get; set; } = "flagged";
     public string MaxCost { get; set; } = "0.50";
@@ -128,6 +132,7 @@ public sealed class Settings
         var d = new Settings();
         Provider ??= d.Provider;
         Models = (Models ?? []).Where(kv => kv.Value != null).ToDictionary();
+        CompanyModels = (CompanyModels ?? []).Where(kv => kv.Value != null).ToDictionary();
         Prices = (Prices ?? []).Where(kv => kv.Value is { Length: >= 2 }).ToDictionary();
         Effort ??= d.Effort;
         Scope ??= d.Scope;

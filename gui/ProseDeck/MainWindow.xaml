@@ -205,41 +205,83 @@
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                    <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
                                 </Grid.RowDefinitions>
-                                <TextBlock Grid.Row="0" Text="Provider" VerticalAlignment="Center" />
-                                <ComboBox x:Name="ProviderBox" Grid.Row="0" Grid.Column="1" Margin="0,2" SelectionChanged="ProviderBox_SelectionChanged">
-                                    <ComboBoxItem Content="Anthropic" Tag="anthropic" IsSelected="True" />
+                                <TextBlock Grid.Row="0" Text="Account" VerticalAlignment="Center" />
+                                <ComboBox x:Name="ProviderBox" Grid.Row="0" Grid.Column="1" Margin="0,2" SelectionChanged="ProviderBox_SelectionChanged" AutomationProperties.Name="Account"
+                                          ToolTip="Whose key is used, and who bills you. OpenRouter reaches every company's models with one key.">
+                                    <ComboBoxItem Content="Anthropic direct" Tag="anthropic" IsSelected="True" />
                                     <ComboBoxItem Content="OpenRouter" Tag="openrouter" />
-                                    <ComboBoxItem Content="OpenAI" Tag="openai" />
+                                    <ComboBoxItem Content="OpenAI direct" Tag="openai" />
                                 </ComboBox>
-                                <TextBlock Grid.Row="1" Text="Model" VerticalAlignment="Center" />
-                                <TextBox x:Name="ModelBox" Grid.Row="1" Grid.Column="1" Margin="0,2" Text="claude-opus-5-5" />
-                                <TextBlock Grid.Row="2" Text="Effort" VerticalAlignment="Center" />
-                                <ComboBox x:Name="EffortBox" Grid.Row="2" Grid.Column="1" Margin="0,2">
+                                <TextBlock x:Name="CompanyLabel" Grid.Row="1" Text="Company" VerticalAlignment="Center" />
+                                <ComboBox x:Name="CompanyBox" Grid.Row="1" Grid.Column="1" Margin="0,2" MaxDropDownHeight="420" SelectionChanged="CompanyBox_SelectionChanged" AutomationProperties.Name="Company" />
+                                <TextBlock Grid.Row="2" Text="Model" VerticalAlignment="Center" />
+                                <ComboBox x:Name="ModelBox" Grid.Row="2" Grid.Column="1" Margin="0,2" MaxDropDownHeight="420" SelectionChanged="ModelBox_SelectionChanged"
+                                          HorizontalContentAlignment="Stretch" TextSearch.TextPath="Name" AutomationProperties.Name="Model">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ToolTip="{Binding Details}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                <!-- In the open list only: the closed box has no room, and the line below says it. -->
+                                                <TextBlock Grid.Column="1" Text="{Binding Price}" Foreground="{StaticResource MutedBrush}" Margin="16,0,0,0" TextAlignment="Right">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}}" Value="{x:Null}">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Grid.Column="2" Text="{Binding ScoreText}" Foreground="{StaticResource MutedBrush}" MinWidth="40" Margin="12,0,0,0" TextAlignment="Right">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=ComboBoxItem}}" Value="{x:Null}">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                                <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource Hint}" Margin="0,2,0,6"
+                                           ToolTip="AI score: the Artificial Analysis Intelligence Index, usually measured at the model's highest effort. It tests reasoning, not prose."><Run x:Name="ModelInfo" /><LineBreak /><Run x:Name="ListInfo" /> <Hyperlink x:Name="RefreshModels" Click="RefreshModels_Click">Refresh</Hyperlink></TextBlock>
+                                <TextBlock Grid.Row="4" Text="Effort" VerticalAlignment="Center" />
+                                <ComboBox x:Name="EffortBox" Grid.Row="4" Grid.Column="1" Margin="0,2" SelectionChanged="EffortBox_SelectionChanged" ToolTipService.ShowOnDisabled="True">
                                     <ComboBoxItem Content="low" IsSelected="True" />
                                     <ComboBoxItem Content="medium" />
                                     <ComboBoxItem Content="high" />
                                 </ComboBox>
-                                <TextBlock Grid.Row="3" Text="Scope" VerticalAlignment="Center" />
-                                <ComboBox x:Name="ScopeBox" Grid.Row="3" Grid.Column="1" Margin="0,2" ToolTip="Flagged: only paragraphs that miss the targets. Full: whole scenes.">
+                                <TextBlock Grid.Row="5" Text="Scope" VerticalAlignment="Center" />
+                                <ComboBox x:Name="ScopeBox" Grid.Row="5" Grid.Column="1" Margin="0,2" ToolTip="Flagged: only paragraphs that miss the targets. Full: whole scenes.">
                                     <ComboBoxItem Content="Flagged paragraphs" Tag="flagged" IsSelected="True" />
                                     <ComboBoxItem Content="Whole scenes" Tag="full" />
                                 </ComboBox>
-                                <TextBlock Grid.Row="4" Text="Max cost $" VerticalAlignment="Center" />
-                                <TextBox x:Name="MaxCostBox" Grid.Row="4" Grid.Column="1" Margin="0,2" Text="0.50" />
-                                <TextBlock x:Name="PriceLabel" Grid.Row="5" Text="$/M in, out" VerticalAlignment="Center" Visibility="Collapsed" />
-                                <UniformGrid x:Name="PriceRow" Grid.Row="5" Grid.Column="1" Columns="2" Margin="0,2" Visibility="Collapsed">
+                                <TextBlock Grid.Row="6" Text="Max cost $" VerticalAlignment="Center" />
+                                <TextBox x:Name="MaxCostBox" Grid.Row="6" Grid.Column="1" Margin="0,2" Text="0.50" />
+                                <TextBlock x:Name="PriceLabel" Grid.Row="7" Text="$/M in, out" VerticalAlignment="Center" Visibility="Collapsed" />
+                                <UniformGrid x:Name="PriceRow" Grid.Row="7" Grid.Column="1" Columns="2" Margin="0,2" Visibility="Collapsed">
                                     <TextBox x:Name="PriceInBox" Margin="0,0,3,0" ToolTip="Price per million input tokens" />
                                     <TextBox x:Name="PriceOutBox" Margin="3,0,0,0" ToolTip="Price per million output tokens" />
                                 </UniformGrid>
-                                <CheckBox x:Name="RepairBox" Grid.Row="6" Grid.ColumnSpan="2" Content="Second try for rejected passages" Margin="0,4,0,0"
+                                <CheckBox x:Name="RepairBox" Grid.Row="8" Grid.ColumnSpan="2" Content="Second try for rejected passages" Margin="0,4,0,0"
                                           ToolTip="One-shot mode only: rejected passages get one more attempt with the reasons." />
-                                <CheckBox x:Name="ReviewBox" Grid.Row="7" Grid.ColumnSpan="2" Content="Review mode: choose from several rewrites" Margin="0,4,0,0"
+                                <CheckBox x:Name="ReviewBox" Grid.Row="9" Grid.ColumnSpan="2" Content="Review mode: choose from several rewrites" Margin="0,4,0,0"
                                           Checked="ReviewBox_Changed" Unchecked="ReviewBox_Changed"
                                           ToolTip="Ask for several candidate rewrites of each passage, checked and scored one by one, with a meaning check on the best. Nothing changes until you pick. Costs several times a one-shot mix: use Estimate first." />
-                                <TextBlock x:Name="CandidatesLabel" Grid.Row="8" Text="Candidates" VerticalAlignment="Center" Visibility="Collapsed" />
-                                <ComboBox x:Name="CandidatesBox" Grid.Row="8" Grid.Column="1" Margin="0,2" Visibility="Collapsed"
+                                <TextBlock x:Name="CandidatesLabel" Grid.Row="10" Text="Candidates" VerticalAlignment="Center" Visibility="Collapsed" />
+                                <ComboBox x:Name="CandidatesBox" Grid.Row="10" Grid.Column="1" Margin="0,2" Visibility="Collapsed"
                                           ToolTip="Rewrites per passage, each with its own approach (light, balanced, bold, read-aloud, plain, close).">
                                     <ComboBoxItem Content="2" /><ComboBoxItem Content="3" /><ComboBoxItem Content="4" IsSelected="True" /><ComboBoxItem Content="5" /><ComboBoxItem Content="6" />
                                 </ComboBox>

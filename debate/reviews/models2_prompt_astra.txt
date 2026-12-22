@@ -1,0 +1,14 @@
+Second round on one change to Prose Sound Deck (Rust engine plus WPF app): pick lists of models with live prices. Read-only: run no commands, change nothing, do not open trials/ or assets/, do not quote chapter text.
+
+Read debate/reviews/models_review.diff (the whole change as it now stands), then the changed files. Round one's findings are in debate/reviews/models_astra.md and debate/reviews/models_neon.md.
+
+HOW THEY WERE HANDLED
+- Saved prices now carry the model id they are for; old ones without it are ignored.
+- A capped or uncapped mix is refused while the list is loading, unless the model is already listed. One preset is built, confirmed and sent. List results wait while a dialog is open.
+- Loading is registered before the lists are drawn. Half-entered prices are refused; the zero-price refusal covers Anthropic too.
+- A company chosen with no model yet survives a refresh; an unlisted saved model stays reachable under its company.
+- Saved lists: format 2, tied to a hash of the key, validated like fresh ones, dated by the prices they use. A list containing a key is discarded.
+- Unpriced models are not listed at all. Prices that cannot be read drop the model. "-latest" ids and models without max_tokens are dropped. Anthropic models need low, medium or high effort.
+- Long-prompt prices: DECLINED in part, on purpose. Tiers starting below 100,000 tokens use the dearer price; higher ones are noted only, because a call is a few thousand tokens and only a single paragraph of novel length could reach them. The README says so.
+
+Check that each fix works and look for anything the fixes broke. Report only real defects, with file, line, the exact failing sequence and a fix, by severity. End with one line: "Clear to commit" or "Not clear: <why>".

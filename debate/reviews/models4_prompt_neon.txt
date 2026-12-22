@@ -1,0 +1,11 @@
+Final check on one change to Prose Sound Deck (Rust engine plus WPF app): pick lists of models with live prices. Read-only: run no commands, change nothing, do not open trials/ or assets/, do not quote chapter text.
+
+Read debate/reviews/models_review.diff and, where needed, the changed files. Look only at how round three (debate/reviews/models3_astra.md, debate/reviews/models3_neon.md) was handled:
+- An explicit 0/0 price is sent as max_price 0.
+- anthropic_usage prices a lone fallback_message by its own model; a model with no known price counts at the dearest list price, so the figure errs high.
+- Direct accounts drop the in-memory list on every switch; Mix and Estimate wait for any list being fetched.
+- Models whose reply limit is under 12,000 tokens are not listed (a full batch can ask for about 11,000).
+- Typed prices for an unlisted model are looked up by model id, and kept when it is chosen again.
+- Declined on purpose: counting declined attempts Anthropic did not bill (errs high); OpenAI direct showing only models OpenRouter lists on the same terms (README says so); a key changed during an unfinished fetch.
+
+Report only a defect these fixes introduced or failed to fix that a user could really hit, with file, line, sequence and fix. End with one line: "Clear to commit" or "Not clear: <why>".

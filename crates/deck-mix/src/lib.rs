@@ -3,6 +3,7 @@
 //! All deterministic work (transforms, planning, prompts, parsing, the score gate) is in
 //! `deck_core::mix`. This crate only adds the network calls, the reply cache and run control.
 
+pub mod models;
 pub mod provider;
 
 use deck_core::mix::{self, review, CallLog, IslandFate, MixReport, Plan, Rewrite};
@@ -313,7 +314,7 @@ pub fn oneshot_with(
     let provider: &mut dyn Provider = match provider {
         Some(p) => p,
         None => {
-            owned = provider::make(&preset.provider)?;
+            owned = provider::make(&preset.provider, preset.mix.max_cost.is_some())?;
             owned.as_mut()
         }
     };
@@ -493,7 +494,7 @@ pub fn review_with(
     let provider: &mut dyn Provider = match provider {
         Some(p) => p,
         None => {
-            owned = provider::make(&preset.provider)?;
+            owned = provider::make(&preset.provider, preset.mix.max_cost.is_some())?;
             owned.as_mut()
         }
     };

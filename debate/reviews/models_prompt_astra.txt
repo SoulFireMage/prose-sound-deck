@@ -1,0 +1,14 @@
+You are reviewing one change to Prose Sound Deck, a Rust CLI/engine plus a WPF desktop app. Read-only: run no commands, change nothing, do not open trials/ or assets/, and do not quote chapter text. You may read the source files in this folder for context.
+
+THE CHANGE: the app's typed model name becomes pick lists (account, company, model) with live prices.
+- New crates/deck-mix/src/models.rs + `deck models`: fetches OpenRouter's public catalogue, or Anthropic's / OpenAI's own list with the user's key; keeps it a day in ~/.prosedeck/cache/models; filters to usable, priced text models; joins Artificial Analysis scores.
+- provider.rs: get_json; no temperature for OpenAI's reasoning models; Opus/Sonnet 5.6 added to the fallback and price lists.
+- App: ModelCatalogue.cs runs `deck models --json` as a separate process; MainWindow fills the lists, hides price boxes when the price is known, limits effort to what the model takes.
+
+FACTS already checked, do not dispute: the 5.6 models exist, cost the same as 5.5 and support fallbacks; the model ids and catalogue field shapes are from live replies; the engine reports OpenRouter's actual billed cost when given; `deck` prints errors as "deck: error: ...".
+
+LOOK FOR real defects: a wrong price or a cost cap that can be bypassed; the wrong model id sent or kept after switching account/company/model or while a list is loading; key leakage; stale or corrupt cache handling; crashes on odd provider data; WPF event-order bugs; settings from the previous version misread; README claims that do not match the code.
+
+Report each finding with file, line, the exact failing sequence, and a fix, ordered by severity. Do not pad with style points. End with one line: "Clear to commit" or "Not clear: <why>".
+
+THE DIFF is in debate/reviews/models_review.diff: read it first, then the changed files.

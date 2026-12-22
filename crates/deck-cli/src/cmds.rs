@@ -1042,6 +1042,67 @@ pub fn keys_cmd(c: KeysCmd) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// models
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ListProvider {
+    Openrouter,
+    Anthropic,
+    Openai,
+}
+
+#[derive(Args)]
+pub struct ModelsArgs {
+    /// Whose list. OpenRouter covers every company and needs no key; the others use yours.
+    #[arg(long, value_enum, default_value = "openrouter")]
+    provider: ListProvider,
+    /// Only companies whose name contains this (OpenAI, Anthropic, Z.ai…).
+    #[arg(long)]
+    company: Option<String>,
+    /// Fetch the list again even if the saved one is under a day old.
+    #[arg(long)]
+    refresh: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+pub fn models_cmd(a: ModelsArgs) -> Result<()> {
+    let kind = match a.provider {
+        ListProvider::Openrouter => ProviderKind::Openrouter,
+        ListProvider::Anthropic => ProviderKind::Anthropic,
+        ListProvider::Openai => ProviderKind::Openai,
+    };
+    let mut list = deck_mix::models::list(kind, a.refresh).map_err(anyhow::Error::msg)?;
+    if let Some(c) = &a.company {
+        let c = c.to_lowercase();
+        list.models.retain(|m| m.company.to_lowercase().contains(&c));
+    }
+    if a.json {
+        println!("{}", serde_json::to_string(&list)?);
+        return Ok(());
+    }
+    if let Some(n) = &list.note {
+        eprintln!("deck: {n}");
+    }
+    // At least cents, and as many places as the price has.
+    let price = |p: f64| {
+        let s = format!("{p:.6}");
+        let keep = s.trim_end_matches('0').len().max(s.len() - 4);
+        s[..keep].to_string()
+    };
+    println!("{:<18} {:<34} {:>8} {:>8} {:>5}  id", "company", "model", "$/M in", "$/M out", "score");
+    for m in &list.models {
+        let score = m.score.map(|s| format!("{s:.0}")).unwrap_or_default();
+        println!("{:<18} {:<34} {:>8} {:>8} {:>5}  {}", m.company, m.name, price(m.price_in), price(m.price_out), score, m.id);
+    }
+    if list.models.iter().any(|m| m.score.is_some()) {
+        println!("\nScores: Artificial Analysis Intelligence Index (https://artificialanalysis.ai). They test reasoning, not prose.");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
 // --stdio: one JSON request per line, one JSON response per line.
 // ---------------------------------------------------------------------------------------------
 

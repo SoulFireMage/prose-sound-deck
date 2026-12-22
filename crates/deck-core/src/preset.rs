@@ -238,15 +238,21 @@ pub struct Preset {
     pub provider: ProviderConfig,
 }
 
+/// A model id without its release date, if it carries one.
+pub fn undated(model: &str) -> &str {
+    model.rsplit_once('-').filter(|(_, d)| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit())).map_or(model, |(m, _)| m)
+}
+
 /// Published list prices (USD per million tokens, input and output) for Anthropic models, used
-/// when a preset gives none. Checked December 2026; a preset's own prices always win.
+/// when a preset gives none. Checked December 2026; a preset's own prices always win. A dated id
+/// (…-20261201) has its model's price.
 pub fn anthropic_list_price(model: &str) -> Option<(f64, f64)> {
-    Some(match model {
+    Some(match undated(model) {
         "claude-fable-5-2" => (8.0, 40.0),
         "claude-fable-5-1" | "claude-fable-5" => (10.0, 50.0),
-        "claude-opus-5-5" => (4.0, 20.0),
+        "claude-opus-5-6" | "claude-opus-5-5" => (4.0, 20.0),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" => (5.0, 25.0),
-        "claude-sonnet-5-5" | "claude-sonnet-5" => (2.0, 10.0),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" | "claude-sonnet-5" => (2.0, 10.0),
         "claude-sonnet-4-6" => (3.0, 15.0),
         "claude-haiku-5-5" => (0.10, 0.50),
         "claude-haiku-4-5" => (1.0, 5.0),

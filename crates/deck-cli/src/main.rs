@@ -184,6 +184,8 @@ enum Cmd {
     /// Set up or check provider API keys.
     #[command(subcommand)]
     Keys(cmds::KeysCmd),
+    /// List the models a provider offers, by company, with prices (dollars per million tokens).
+    Models(cmds::ModelsArgs),
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -308,6 +310,7 @@ fn run() -> Result<()> {
         Cmd::Apply(a) => cmds::apply_cmd(a, &cli.lex),
         Cmd::Cache(c) => cmds::cache_cmd(c),
         Cmd::Keys(c) => cmds::keys_cmd(c),
+        Cmd::Models(a) => cmds::models_cmd(a),
         Cmd::Signals { json } => {
             if json {
                 println!("{}", serde_json::to_string_pretty(catalogue::CATALOGUE)?);

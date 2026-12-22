@@ -820,22 +820,23 @@ public partial class MainWindow : Window
             targets.Add(new JsonObject { ["signal"] = parts[0], ["stream"] = parts[1], ["delta"] = delta });
         }
         if (targets.Count == 0) { problem = "Set at least one target first: pick a signal and move the slider."; return null; }
-        if (ModelBox.Text.Trim().Length == 0) { problem = "Enter a model name first."; return null; }
+        if (SelectedModel is not { } model) { problem = "Choose a model first."; return null; }
+        if (_catalogueLoading.Contains(ProviderName)) { problem = "Still getting the model list and its prices: try again in a moment."; return null; }
+        if (PriceInBox.Text.Trim().Length > 0 != PriceOutBox.Text.Trim().Length > 0) { problem = "Enter both prices ($ per million tokens in and out), or neither."; return null; }
+        // The engine has its own prices for Anthropic's models.
         if (ProviderName != "anthropic" && MaxCostBox.Text.Trim().Length > 0 && (!TryNum(PriceInBox.Text, out _) || !TryNum(PriceOutBox.Text, out _)))
         { problem = "A cost cap needs both prices for this provider ($ per million tokens in and out), or clear Max cost."; return null; }
-        if (ProviderName != "anthropic" && TryNum(MaxCostBox.Text, out var zcap) && zcap > 0 && TryNum(PriceInBox.Text, out var zin) && TryNum(PriceOutBox.Text, out var zout) && zin == 0 && zout == 0)
+        if (TryNum(MaxCostBox.Text, out var zcap) && zcap > 0 && TryNum(PriceInBox.Text, out var zin) && TryNum(PriceOutBox.Text, out var zout) && zin == 0 && zout == 0)
         { problem = "Prices of 0 would make every call look free, so the cost cap could not stop anything: enter the real prices, or clear Max cost (the app then asks before each run)."; return null; }
         var provider = new JsonObject
         {
             ["name"] = ProviderName,
-            ["model"] = ModelBox.Text.Trim(),
-            ["effort"] = (EffortBox.SelectedItem as ComboBoxItem)?.Content as string ?? "low",
+            ["model"] = model.Id,
         };
-        if (ProviderName != "anthropic")
-        {
-            if (TryNum(PriceInBox.Text, out var pin)) provider["price_in_per_mtok"] = pin;
-            if (TryNum(PriceOutBox.Text, out var pout)) provider["price_out_per_mtok"] = pout;
-        }
+        // Nothing is selected for a model that takes no effort setting.
+        if ((EffortBox.SelectedItem as ComboBoxItem)?.Content is string effort) provider["effort"] = effort;
+        if (TryNum(PriceInBox.Text, out var pin)) provider["price_in_per_mtok"] = pin;
+        if (TryNum(PriceOutBox.Text, out var pout)) provider["price_out_per_mtok"] = pout;
         var mix = new JsonObject
         {
             ["scope"] = (ScopeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "flagged",
@@ -849,15 +850,16 @@ public partial class MainWindow : Window
         }
         if (TryNum(MaxCostBox.Text, out var cap)) mix["max_cost"] = cap;
         else if (MaxCostBox.Text.Trim().Length > 0) { problem = "Max cost must be a number of 0 or more, e.g. 0.50."; return null; }
-        if (ProviderName != "anthropic")
-            foreach (var box in new[] { PriceInBox, PriceOutBox })
-                if (box.Text.Trim().Length > 0 && !TryNum(box.Text, out _)) { problem = "Prices must be numbers of 0 or more (dollars per million tokens)."; return null; }
+        foreach (var box in new[] { PriceInBox, PriceOutBox })
+            if (box.Text.Trim().Length > 0 && !TryNum(box.Text, out _)) { problem = "Prices must be numbers of 0 or more (dollars per million tokens)."; return null; }
         return new JsonObject { ["target"] = targets, ["transforms"] = TransformConfig(), ["mix"] = mix, ["provider"] = provider };
     }
 
     /// <summary>A finite, non-negative number (prices and caps).</summary>
     private static bool TryNum(string s, out double v) =>
         double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) && double.IsFinite(v) && v >= 0;
+
+    private string AccountName => ProviderName switch { "anthropic" => "Anthropic", "openai" => "OpenAI", _ => "OpenRouter" };
 
     private string ProviderName => (ProviderBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "anthropic";
 
@@ -898,11 +900,12 @@ public partial class MainWindow : Window
     private async void Mix_Click(object sender, RoutedEventArgs e)
     {
         if (!Ready()) return;
-        if (Preset(out var problem) == null) { SetStatus(problem!); return; }
         if (!ConfirmReplaceResult()) return;
         if (!ConfirmDropReview()) return;
+        // What is confirmed below is exactly what is sent.
+        if (Preset(out var problem) is not { } preset) { SetStatus(problem!); return; }
         var cap = MaxCostBox.Text.Trim();
-        var priced = ProviderName == "anthropic" || (TryNum(PriceInBox.Text, out _) && TryNum(PriceOutBox.Text, out _));
+        var priced = TryNum(PriceInBox.Text, out _) && TryNum(PriceOutBox.Text, out _);
         var capped = cap.Length > 0;
         // Always ask when nothing limits the spend; otherwise as the settings say.
         if (_settings.ConfirmCost || !capped || !priced)
@@ -910,22 +913,26 @@ public partial class MainWindow : Window
             var spend = capped
                 ? $"It is capped at ${cap}."
                 : "No spending cap is set (Max cost is empty), so nothing stops it spending.";
-            if (!priced) spend += " No prices are set for this provider, so the app cannot show what it cost.";
+            if (!priced) spend += " The app has no current price for this model, so it may not be able to show what it cost.";
+            var rate = TryNum(PriceInBox.Text, out var rin) && TryNum(PriceOutBox.Text, out var rout)
+                ? $"The model costs {ModelChoice.Money(rin)} in and {ModelChoice.Money(rout)} out per million tokens. "
+                : "";
             var what = (ScopeBox.SelectedItem as ComboBoxItem)?.Tag as string == "full"
                 ? "whole scenes"
                 : "the flagged passages (with neighbouring paragraphs as context)";
             if (ReviewMode) what += $", asking for {Candidates} different rewrites of each plus a meaning check on the best two,";
-            var r = Ask($"This sends {what} to {ProviderName} ({ModelBox.Text.Trim()}) and spends money. {spend}\n\n{(ReviewMode ? "Run the review?" : "Run the mix?")} (Estimate shows the expected cost first, free.)",
+            var r = Ask($"This sends {what} to {SelectedModel?.Name}, billed by {AccountName}, and spends money. {rate}{spend}\n\n{(ReviewMode ? "Run the review?" : "Run the mix?")} (Estimate shows the expected cost first, free.)",
                 "Prose Sound Deck", MessageBoxButton.OKCancel, capped && priced ? MessageBoxImage.Question : MessageBoxImage.Warning);
             if (r != MessageBoxResult.OK) return;
         }
-        await DoMix(dryRun: false);
+        await DoMix(dryRun: false, preset);
     }
 
-    private async Task DoMix(bool dryRun)
+    private async Task DoMix(bool dryRun, JsonObject? preset = null)
     {
         if (!Ready()) return;
-        var preset = Preset(out var problem);
+        string? problem = null;
+        preset ??= Preset(out problem);
         if (preset == null) { SetStatus(problem!); return; }
         SaveSettings();
         if (ReviewMode) { await DoReview(preset, dryRun); return; }
@@ -1498,23 +1505,177 @@ public partial class MainWindow : Window
     // Settings and helpers
     // ------------------------------------------------------------------------------------------
 
+    private readonly Dictionary<string, ModelCatalogue> _catalogues = [];
+    private readonly Dictionary<string, string> _catalogueErrors = [];
+    private readonly HashSet<string> _catalogueLoading = [];
+    private bool _fillingModels; // the lists are being filled by code, not chosen from
+    private string _effort = "low"; // the level asked for, whatever the model on screen takes
+
+    private string? _shownProvider; // whose models the lists hold
+    private ModelChoice? _unlisted; // the saved model, when the list lacks it
+
+    private ModelChoice? SelectedModel => ModelBox.SelectedItem as ModelChoice;
+
+    /// <summary>The price last typed for this model (0 in, 1 out).</summary>
+    private double? SavedPrice(string id, int i) =>
+        _settings.Prices.TryGetValue($"{ProviderName}:{id}", out var p) && p.Length == 2 && TryNum(p[i] ?? "", out var v) ? v : null;
+
+    private bool Listed(ModelChoice m) => _catalogues.GetValueOrDefault(ProviderName)?.Models.Contains(m) == true;
+
     private void ProviderBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!IsInitialized) return;
-        var name = ProviderName;
-        var other = name != "anthropic";
-        PriceLabel.Visibility = PriceRow.Visibility = other ? Visibility.Visible : Visibility.Collapsed;
-        if (_settings.Models.TryGetValue(name, out var m)) ModelBox.Text = m;
-        else ModelBox.Text = name switch { "anthropic" => "claude-opus-5-5", "openrouter" => "z-ai/glm-5.4", _ => "" };
-        if (_settings.Prices.TryGetValue(name, out var p) && p is { Length: >= 2 }) { PriceInBox.Text = p[0] ?? ""; PriceOutBox.Text = p[1] ?? ""; }
-        else { PriceInBox.Text = PriceOutBox.Text = ""; }
+        // Loading is noted before the lists are drawn, so price boxes are not offered meanwhile.
+        // Direct accounts are asked for every time, since the list belongs to the key, which may
+        // have changed; the engine answers from its saved list when it has not.
+        if (ProviderName != "openrouter") _catalogues.Remove(ProviderName);
+        if (!_catalogues.ContainsKey(ProviderName)) _ = LoadModels(ProviderName, refresh: false);
+        ShowModels();
+    }
+
+    private void RefreshModels_Click(object sender, RoutedEventArgs e) => _ = LoadModels(ProviderName, refresh: true);
+
+    private async Task LoadModels(string provider, bool refresh)
+    {
+        if (!_catalogueLoading.Add(provider)) return;
+        ShowListInfo();
+        ModelCatalogue? got = null;
+        string? error = null;
+        try { got = await ModelCatalogue.Load(DeckClient.FindEngine(), provider, refresh); }
+        catch (Exception ex) { error = ex.Message; }
+        // Nothing changes behind an open question (its message loop runs this): the prices it
+        // quotes stay on screen until it is answered.
+        while (_modal > 0) await Task.Delay(150);
+        if (got != null) { _catalogues[provider] = got; _catalogueErrors.Remove(provider); }
+        else
+        {
+            _catalogueErrors[provider] = error ?? "unknown error";
+            // The engine falls back on its saved list, so an error here means it has none for this
+            // key: one on screen is another key's.
+            if (provider != "openrouter") _catalogues.Remove(provider);
+        }
+        _catalogueLoading.Remove(provider);
+        if (ProviderName == provider) ShowModels();
+    }
+
+    /// <summary>Fill the company and model lists for the account chosen, on the model last used.</summary>
+    private void ShowModels()
+    {
+        var provider = ProviderName;
+        var models = _catalogues.GetValueOrDefault(provider)?.Models ?? [];
+        // A company chosen but no model yet: a refresh must not choose one.
+        var waiting = provider == "openrouter" && _shownProvider == provider && SelectedModel == null;
+        var company = CompanyBox.SelectedItem as string;
+        var id = _settings.Models.GetValueOrDefault(provider)?.Trim();
+        // OpenRouter ids are "company/model": anything else is a name left half typed by an
+        // earlier version, which had no list.
+        if (string.IsNullOrEmpty(id) || (provider == "openrouter" && (id.IndexOf('/') <= 0 || id.EndsWith('/'))))
+            id = provider switch { "anthropic" => "claude-opus-5-5", "openrouter" => "z-ai/glm-5.4", _ => "" };
+        var chosen = models.FirstOrDefault(m => m.Id == id);
+        var companies = models.Select(m => m.Company).Distinct().ToList();
+        // Prices being typed for a model the list lacks survive a refresh.
+        var typed = _shownProvider == provider && SelectedModel?.Id == id && PriceRow.Visibility == Visibility.Visible ? (PriceInBox.Text, PriceOutBox.Text) : default;
+        _unlisted = null;
+        if (chosen == null && id.Length > 0)
+        {
+            // Not in the list, or no list yet: keep it (with the prices last typed for it).
+            var maker = id.Contains('/') ? id[..(id.IndexOf('/') + 1)] : "";
+            var its = maker.Length == 0 ? "" : models.FirstOrDefault(m => m.Id.StartsWith(maker, StringComparison.Ordinal))?.Company ?? maker.TrimEnd('/');
+            _unlisted = chosen = new ModelChoice { Id = id, Name = models.Count > 0 ? id + " (not in the list)" : id, Company = its };
+            if (!companies.Contains(its)) companies.Add(its);
+        }
+        else if (chosen != null && provider == "openrouter") _settings.CompanyModels[chosen.Company] = chosen.Id;
+        _fillingModels = true;
+        CompanyLabel.Visibility = CompanyBox.Visibility = provider == "openrouter" ? Visibility.Visible : Visibility.Collapsed;
+        CompanyBox.ItemsSource = companies;
+        // The company waiting may have gone from the list; then none is chosen.
+        if (!waiting) company = chosen?.Company;
+        else if (company != null && !companies.Contains(company)) company = null;
+        CompanyBox.SelectedItem = company;
+        ModelBox.ItemsSource = models.Where(m => provider != "openrouter" || m.Company == company)
+            .Prepend(_unlisted?.Company == company || provider != "openrouter" ? _unlisted : null).OfType<ModelChoice>().ToList();
+        ModelBox.SelectedItem = waiting ? null : chosen;
+        _fillingModels = false;
+        _shownProvider = provider;
+        ShowModel();
+        if (typed.Item1 != null && PriceRow.Visibility == Visibility.Visible) (PriceInBox.Text, PriceOutBox.Text) = typed;
+        ShowListInfo();
+    }
+
+    private void CompanyBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingModels || CompanyBox.SelectedItem is not string company) return;
+        var models = (_catalogues.GetValueOrDefault(ProviderName)?.Models ?? []).Where(m => m.Company == company).ToList();
+        if (_unlisted?.Company == company) models.Insert(0, _unlisted);
+        _fillingModels = true;
+        ModelBox.ItemsSource = models;
+        _fillingModels = false;
+        // Back to the model last used from this company; a new company is left for the user to
+        // choose, since the newest model is often the dearest.
+        ModelBox.SelectedItem = (_settings.CompanyModels.TryGetValue(company, out var last) ? models.FirstOrDefault(m => m.Id == last) : null)
+            ?? models.FirstOrDefault(m => ReferenceEquals(m, _unlisted));
+        if (ModelBox.SelectedItem == null) ShowModel();
+    }
+
+    private void ModelBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingModels || SelectedModel is not { } m) return;
+        _settings.Models[ProviderName] = m.Id;
+        if (ProviderName == "openrouter") _settings.CompanyModels[m.Company] = m.Id;
+        ShowModel();
+    }
+
+    /// <summary>Show the chosen model's price, and offer only what it takes.</summary>
+    private void ShowModel()
+    {
+        var m = SelectedModel;
+        var listed = m != null && Listed(m);
+        ModelInfo.Text = m == null ? "Choose a model." : listed ? m.Details : "";
+        var (pin, pout) = listed || m == null ? (m?.PriceIn, m?.PriceOut) : (SavedPrice(m.Id, 0), SavedPrice(m.Id, 1));
+        PriceInBox.Text = pin?.ToString("0.######", CultureInfo.InvariantCulture) ?? "";
+        PriceOutBox.Text = pout?.ToString("0.######", CultureInfo.InvariantCulture) ?? "";
+        // Prices are typed only when the list has none for this model.
+        var ask = m != null && !(listed && m.Priced) && !_catalogueLoading.Contains(ProviderName);
+        PriceLabel.Visibility = PriceRow.Visibility = ask ? Visibility.Visible : Visibility.Collapsed;
+
+        // Offer the levels this model takes; if the one asked for is not among them, the nearest
+        // cheaper one, else the nearest dearer.
+        var levels = EffortBox.Items.Cast<ComboBoxItem>().ToList();
+        foreach (var it in levels) it.IsEnabled = m?.Efforts == null || m.Efforts.Contains((string)it.Content);
+        var at = Math.Max(0, levels.FindIndex(it => (string)it.Content == _effort));
+        var pick = levels.Take(at + 1).LastOrDefault(it => it.IsEnabled) ?? levels.Skip(at).FirstOrDefault(it => it.IsEnabled);
+        _fillingModels = true;
+        EffortBox.SelectedItem = pick;
+        _fillingModels = false;
+        EffortBox.IsEnabled = pick != null;
+        EffortBox.ToolTip = pick == null ? "This model has no effort setting here." : "How long the model thinks first. More costs more. Levels this model does not take are greyed out.";
+    }
+
+    private void ShowListInfo()
+    {
+        var c = _catalogues.GetValueOrDefault(ProviderName);
+        var when = c == null ? "" : c.FetchedAt.ToLocalTime() is var t && t.Date == DateTime.Today ? $"today at {t:HH:mm}" : t.ToString("d MMM");
+        ListInfo.Text =
+            _catalogueLoading.Contains(ProviderName) ? "Getting the model list…"
+            : _catalogueErrors.TryGetValue(ProviderName, out var err) ? $"No {(c == null ? "" : "new ")}model list: {err}."
+            : c == null ? ""
+            : c.Note != null ? $"Prices from {when}: {c.Note}."
+            : $"Prices from {when}." + (c.Models.Any(m => m.Score != null) ? " Scores: Artificial Analysis." : "");
+    }
+
+    private void EffortBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingModels || !IsInitialized) return;
+        if ((EffortBox.SelectedItem as ComboBoxItem)?.Content is string s) _effort = s;
     }
 
     private void ApplySettings()
     {
+        _effort = _settings.Effort;
+        var was = ProviderBox.SelectedItem;
         SelectTag(ProviderBox, _settings.Provider);
-        ProviderBox_SelectionChanged(this, null!);
-        foreach (ComboBoxItem it in EffortBox.Items) it.IsSelected = (string)it.Content == _settings.Effort;
+        // A change of account shows its models; otherwise do it here.
+        if (ReferenceEquals(was, ProviderBox.SelectedItem)) ProviderBox_SelectionChanged(this, null!);
         SelectTag(ScopeBox, _settings.Scope);
         MaxCostBox.Text = _settings.MaxCost;
         RepairBox.IsChecked = _settings.Repair;
@@ -1531,9 +1692,13 @@ public partial class MainWindow : Window
     private void SaveSettings()
     {
         _settings.Provider = ProviderName;
-        _settings.Models[ProviderName] = ModelBox.Text.Trim();
-        if (ProviderName != "anthropic") _settings.Prices[ProviderName] = [PriceInBox.Text.Trim(), PriceOutBox.Text.Trim()];
-        _settings.Effort = (EffortBox.SelectedItem as ComboBoxItem)?.Content as string ?? "low";
+        if (SelectedModel is { } m)
+        {
+            _settings.Models[ProviderName] = m.Id;
+            // Only typed prices are kept: the list has the rest, and newer.
+            if (PriceRow.Visibility == Visibility.Visible) _settings.Prices[$"{ProviderName}:{m.Id}"] = [PriceInBox.Text.Trim(), PriceOutBox.Text.Trim()];
+        }
+        _settings.Effort = _effort;
         _settings.Scope = (ScopeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "flagged";
         _settings.MaxCost = MaxCostBox.Text.Trim();
         _settings.Repair = RepairBox.IsChecked == true;

@@ -107,7 +107,7 @@ pub fn key_source(kind: ProviderKind) -> Option<&'static str> {
     key_for(kind).map(|_| "keys.toml")
 }
 
-fn key_for(kind: ProviderKind) -> Option<String> {
+pub(crate) fn key_for(kind: ProviderKind) -> Option<String> {
     let (env, name) = match kind {
         ProviderKind::Openrouter => ("OPENROUTER_API_KEY", "openrouter"),
         ProviderKind::Anthropic => ("ANTHROPIC_API_KEY", "anthropic"),
@@ -236,6 +236,32 @@ fn post_json(req: impl Fn() -> ureq::Request, body: &Value, redactor: &Redactor)
     }
 }
 
+/// GET JSON (a model list). `headers` may hold a key, so redirects are not followed: a header
+/// must never be passed on to another host.
+pub(crate) fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<Value, String> {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).redirects(0).build();
+    let secret = |k: &str| k.eq_ignore_ascii_case("x-api-key") || k.eq_ignore_ascii_case("authorization");
+    let redactor = Redactor(headers.iter().filter(|(k, _)| secret(k)).map(|(_, v)| v.trim_start_matches("Bearer ").to_string()).collect());
+    let mut req = agent.get(url);
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    let resp = req.call().map_err(|e| http_error(e, &redactor).error.message)?;
+    if resp.status() != 200 {
+        return Err(format!("HTTP {} from {}", resp.status(), origin(url).map(|o| o.1).unwrap_or_default()));
+    }
+    // Lists run to about a megabyte; anything far beyond that is not one.
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(resp.into_reader(), 32 << 20), &mut text).map_err(|e| format!("the model list could not be read: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model list could not be read: {e}"))?;
+    // Lists are saved and shown, so one that echoes a key goes no further. Written out again
+    // first, so a key spelled with JSON escapes is seen too.
+    if redactor.leaks(&v.to_string()) {
+        return Err("the model list contained an API key; discarded".into());
+    }
+    Ok(v)
+}
+
 /// Reject a reply that contains a key, so it is neither returned nor cached.
 fn check_reply(text: String, redactor: &Redactor, billed: Billed) -> Result<String, CallError> {
     if redactor.leaks(&text) {
@@ -255,6 +281,8 @@ pub struct OpenAiCompatible {
     official: bool,
     /// Reasoning effort for models that think (OpenRouter's `reasoning.effort`).
     effort: Option<String>,
+    /// OpenRouter only: the most to pay, in dollars per million tokens in and out.
+    max_price: Option<(f64, f64)>,
     agent: ureq::Agent,
     redactor: Redactor,
 }
@@ -264,8 +292,10 @@ impl Provider for OpenAiCompatible {
         let mut body = json!({
             "model": self.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": self.temperature,
         });
+        if !self.official || openai_takes_temperature(&self.model) {
+            body["temperature"] = json!(self.temperature);
+        }
         // OpenAI's own API wants max_completion_tokens (newer models reject max_tokens); other
         // compatible servers and OpenRouter take max_tokens.
         body[if self.official { "max_completion_tokens" } else { "max_tokens" }] = json!(max_tokens);
@@ -273,6 +303,11 @@ impl Provider for OpenAiCompatible {
             body["usage"] = json!({"include": true});
             if let Some(e) = &self.effort {
                 body["reasoning"] = json!({"effort": e});
+            }
+            // OpenRouter lists one price but may choose a dearer host: the estimate, the cap and
+            // what the user agreed to all rest on the listed one, so it may charge no more.
+            if let Some((prompt, completion)) = self.max_price {
+                body["provider"] = json!({"max_price": {"prompt": prompt, "completion": completion, "request": 0}});
             }
         }
         let v = post_json(
@@ -315,12 +350,16 @@ impl Provider for OpenAiCompatible {
     }
 }
 
+/// The dearest of Anthropic's list prices, for a fallback model not in the list yet.
+const DEAREST_CLAUDE: (f64, f64) = (10.0, 50.0);
+
 /// The Anthropic Messages API (raw HTTP; Rust has no official SDK).
 pub struct Anthropic {
     url: String,
     key: String,
     model: String,
     effort: Option<String>,
+    capped: bool,
     agent: ureq::Agent,
     redactor: Redactor,
 }
@@ -336,7 +375,9 @@ impl Provider for Anthropic {
         });
         // Effort: set it explicitly (Opus 5.5 defaults to medium, which suits a prose rewrite).
         body["output_config"] = json!({"effort": self.effort.as_deref().unwrap_or("medium")});
-        let fallback = supports_fallback(&self.model);
+        // If the model declines, another may answer, and both are billed. A cap has reserved for
+        // one attempt, so there a refusal stands and the passage is left as it was.
+        let fallback = !self.capped && supports_fallback(&self.model);
         if fallback {
             body["fallbacks"] = json!("default");
         }
@@ -358,11 +399,10 @@ impl Provider for Anthropic {
             &body,
             &self.redactor,
         )?;
-        let u = &v["usage"];
-        let usage = (u["input_tokens"].as_u64(), u["output_tokens"].as_u64());
+        let (usage, cost) = anthropic_usage(&v["usage"]);
         let billed = match usage {
-            (Some(i), Some(o)) => Billed::Usage { in_tokens: i as usize, out_tokens: o as usize, cost: None },
-            _ => Billed::Unknown,
+            Some((in_tokens, out_tokens)) => Billed::Usage { in_tokens, out_tokens, cost },
+            None => Billed::Unknown,
         };
         match v["stop_reason"].as_str() {
             Some("refusal") => {
@@ -381,17 +421,45 @@ impl Provider for Anthropic {
         let text = check_reply(text, &self.redactor, billed)?;
         Ok(Completion {
             text,
-            in_tokens: usage.0.unwrap_or(0) as usize,
-            out_tokens: usage.1.unwrap_or(0) as usize,
-            usage_known: usage.0.is_some() && usage.1.is_some(),
-            cost: None,
+            in_tokens: usage.map_or(0, |u| u.0),
+            out_tokens: usage.map_or(0, |u| u.1),
+            usage_known: usage.is_some(),
+            cost,
             cached: false,
         })
     }
 }
 
+/// Tokens in and out, and what they cost when a model other than the one asked for ran: the
+/// top-level counts cover only the attempt that answered, and each attempt is billed at its own
+/// model's price. The figure errs high: a declined attempt is counted even in the few cases
+/// Anthropic does not bill, and a model with no known price at the dearest one listed.
+fn anthropic_usage(u: &Value) -> (Option<(usize, usize)>, Option<f64>) {
+    let tokens = |u: &Value| Some((u["input_tokens"].as_u64()? as usize, u["output_tokens"].as_u64()? as usize));
+    match u["iterations"].as_array() {
+        // One entry can still be another model: after a refusal, Anthropic may go straight to it.
+        Some(all) if all.len() > 1 || all.iter().any(|a| a["type"] == "fallback_message") => {
+            let (mut i, mut o, mut cost) = (0, 0, 0.0);
+            for a in all {
+                let Some((ai, ao)) = tokens(a) else { return (None, None) };
+                let (pi, po) = a["model"].as_str().and_then(anthropic_list_price).unwrap_or(DEAREST_CLAUDE);
+                i += ai;
+                o += ao;
+                cost += (ai as f64 * pi + ao as f64 * po) / 1e6;
+            }
+            (Some((i, o)), Some(cost))
+        }
+        _ => (tokens(u), None),
+    }
+}
+
+/// OpenAI's reasoning models (GPT-5 on) reject any temperature but the default.
+fn openai_takes_temperature(model: &str) -> bool {
+    model.starts_with("gpt-4") || model.starts_with("gpt-3.5")
+}
+
 fn supports_fallback(model: &str) -> bool {
-    ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"].contains(&model)
+    ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5-5"].contains(&model)
 }
 
 /// Replies from a file: a JSON array (used in order) or an object keyed by request key.
@@ -491,8 +559,9 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Build the provider a preset asks for. Official keys go only to their own provider's host;
-/// a custom OpenAI-compatible server gets only the separate `compatible` key.
-pub fn make(cfg: &ProviderConfig) -> Result<Box<dyn Provider>, String> {
+/// a custom OpenAI-compatible server gets only the separate `compatible` key. `capped`: the run has
+/// a cost cap, so nothing may be billed beyond what is reserved for each call.
+pub fn make(cfg: &ProviderConfig, capped: bool) -> Result<Box<dyn Provider>, String> {
     let agent = agent(cfg.timeout_secs);
     let p: Box<dyn Provider> = match cfg.name {
         ProviderKind::Replay => {
@@ -514,6 +583,7 @@ pub fn make(cfg: &ProviderConfig) -> Result<Box<dyn Provider>, String> {
                 temperature: cfg.temperature,
                 openrouter: true,
                 effort: cfg.effort.clone(),
+                max_price: cfg.price_in_per_mtok.zip(cfg.price_out_per_mtok),
                 official: false,
                 agent,
             })
@@ -540,6 +610,7 @@ pub fn make(cfg: &ProviderConfig) -> Result<Box<dyn Provider>, String> {
                 temperature: cfg.temperature,
                 openrouter: false,
                 effort: None,
+                max_price: None,
                 official,
                 agent,
             })
@@ -556,6 +627,7 @@ pub fn make(cfg: &ProviderConfig) -> Result<Box<dyn Provider>, String> {
                 key,
                 model: cfg.model.clone(),
                 effort: cfg.effort.clone(),
+                capped,
                 agent,
             })
         }
@@ -577,7 +649,7 @@ impl Provider for BoxedProvider {
     }
 }
 
-pub use deck_core::preset::anthropic_list_price;
+pub use deck_core::preset::{anthropic_list_price, undated};
 
 #[cfg(test)]
 mod tests {
@@ -600,14 +672,89 @@ mod tests {
     }
 
     #[test]
+    fn temperature_only_where_openai_takes_it() {
+        assert!(openai_takes_temperature("gpt-4.1-mini"));
+        assert!(!openai_takes_temperature("gpt-5"));
+        assert!(!openai_takes_temperature("gpt-6.3-astra"));
+    }
+
+    #[test]
+    fn every_anthropic_attempt_is_counted() {
+        assert_eq!(anthropic_usage(&json!({"input_tokens": 10, "output_tokens": 5})), (Some((10, 5)), None));
+        let one = json!({"input_tokens": 10, "output_tokens": 5, "iterations": [{"model": "claude-opus-5-5", "input_tokens": 10, "output_tokens": 5}]});
+        assert_eq!(anthropic_usage(&one), (Some((10, 5)), None));
+        let two = json!({"input_tokens": 1_000_000, "output_tokens": 0, "iterations": [
+            {"model": "claude-sonnet-5-6", "input_tokens": 1_000_000, "output_tokens": 100_000},
+            {"model": "claude-opus-5-20270101", "input_tokens": 1_000_000, "output_tokens": 0}]});
+        assert_eq!(anthropic_usage(&two), (Some((2_000_000, 100_000)), Some(2.0 + 1.0 + 5.0)));
+        let straight = json!({"input_tokens": 1_000_000, "output_tokens": 0, "iterations": [{"type": "fallback_message", "model": "claude-opus-4-8", "input_tokens": 1_000_000, "output_tokens": 0}]});
+        assert_eq!(anthropic_usage(&straight), (Some((1_000_000, 0)), Some(5.0)));
+        let odd = json!({"input_tokens": 1, "output_tokens": 1, "iterations": [{"model": "claude-sonnet-5-6", "input_tokens": 1, "output_tokens": 1}, {"model": "new", "input_tokens": 1_000_000, "output_tokens": 0}]});
+        assert!(anthropic_usage(&odd).1.unwrap() > 10.0, "an unknown model counts at the dearest price");
+        let cut = json!({"input_tokens": 1, "output_tokens": 1, "iterations": [{"model": "claude-sonnet-5-6", "input_tokens": 1, "output_tokens": 1}, {"model": "claude-opus-5"}]});
+        assert_eq!(anthropic_usage(&cut), (None, None), "a partial sum must not pass for the whole");
+        assert_eq!(anthropic_usage(&json!(null)), (None, None));
+    }
+
+    /// One local request, answered with `reply`: the JSON body that was sent.
+    fn sent(reply: &'static str, run: impl FnOnce(String)) -> Value {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s);
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            serde_json::from_slice(&body).unwrap()
+        });
+        run(url);
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn requests_hold_to_the_agreed_price() {
+        let chat = |openrouter: bool, max_price| {
+            sent(r#"{"choices":[{"message":{"content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#, move |url| {
+                let mut p = OpenAiCompatible { url, key: None, model: "m".into(), temperature: 0.5, openrouter, official: false, effort: None, max_price, agent: agent(10), redactor: Redactor(vec![]) };
+                p.complete("k", "s", "u", 9).unwrap();
+            })
+        };
+        assert_eq!(chat(true, Some((1.4, 4.4)))["provider"], json!({"max_price": {"prompt": 1.4, "completion": 4.4, "request": 0}}));
+        assert_eq!(chat(true, Some((0.0, 0.0)))["provider"]["max_price"]["prompt"], 0.0, "free means free");
+        assert!(chat(true, None)["provider"].is_null());
+        assert!(chat(false, None)["provider"].is_null());
+        let claude = |capped: bool| {
+            sent(r#"{"content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1}}"#, move |url| {
+                let mut p = Anthropic { url, key: "a-test-key".into(), model: "claude-sonnet-5-6".into(), effort: None, capped, agent: agent(10), redactor: Redactor(vec![]) };
+                p.complete("k", "s", "u", 9).unwrap();
+            })
+        };
+        assert!(claude(true)["fallbacks"].is_null(), "a cap reserves for one attempt");
+        assert_eq!(claude(false)["fallbacks"], "default");
+    }
+
+    #[test]
     fn custom_servers_never_get_official_keys() {
         let cfg = ProviderConfig { name: ProviderKind::Anthropic, model: "m".into(), base_url: Some("https://attacker.example".into()), ..ProviderConfig::default() };
-        assert!(make(&cfg).is_err());
+        assert!(make(&cfg, true).is_err());
         let cfg = ProviderConfig { name: ProviderKind::Openrouter, model: "m".into(), base_url: Some("https://attacker.example/v1".into()), ..ProviderConfig::default() };
-        assert!(make(&cfg).is_err());
+        assert!(make(&cfg, true).is_err());
         let cfg = ProviderConfig { name: ProviderKind::Openai, model: "m".into(), base_url: Some("http://192.168.1.50:11434/v1".into()), ..ProviderConfig::default() };
-        assert!(make(&cfg).is_err());
+        assert!(make(&cfg, true).is_err());
         let cfg = ProviderConfig { name: ProviderKind::Openai, model: "m".into(), base_url: Some("http://localhost:11434/v1".into()), cache: false, ..ProviderConfig::default() };
-        assert!(make(&cfg).is_ok());
+        assert!(make(&cfg, true).is_ok());
     }
 }
