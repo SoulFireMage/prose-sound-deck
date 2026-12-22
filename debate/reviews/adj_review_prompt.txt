@@ -1,0 +1,12 @@
+Review this small change to Prose Sound Deck (a Rust prose mixer) before it is committed. Read-only: run no commands, edit nothing, do not open trials/ or assets/, and quote no chapter text. You may read files under crates/ and README.md.
+
+Why: a live mix that trimmed adjectives (target orn.adj_density) cut images and deliberate emphasis along with filler, and let "a third go" become "another go".
+What changed:
+1. The brief: adjective, adverb, sentence-shape and repeated-opening signals had no advice of their own (they fell through to a generic line, and the model saw raw signal ids). They now have advice and plain names. When any passage may be asked for fewer adjectives, ADJECTIVE_CARE tells the model to cut filler first and leave comparisons, colours and emphasis, even if the figure is missed.
+2. hard_checks: number_words() compares spelled-out numbers, ordinals and fractions in order; a difference restores that paragraph. "One", "once", "at first" and "a second" are deliberately left out.
+3. Tests and two README sentences.
+
+Look for: wrong conditions (when the care text appears or fails to, for relative, profile and curve targets), false rejections or misses in number_words that would matter in fiction, contradictions inside the brief, weak tests, README claims the code does not meet.
+Reply with numbered findings (severity, file and line, failure scenario, fix), then one last line: "Clear to commit" or "Fix first".
+
+The diff: (left out here; see the commit)

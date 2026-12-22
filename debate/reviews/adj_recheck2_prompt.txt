@@ -1,0 +1,8 @@
+Third check of a small change to Prose Sound Deck. Read-only: run no commands, edit nothing, do not open trials/ or assets/, and quote no chapter text. You may read files under crates/, README.md and debate/reviews/adj_recheck_astra.md and adj_recheck_neon.md (the last round's findings).
+
+Since then: number_words_at() was simplified: a hyphen is now just another way of joining neighbouring words, so hyphenated and spaced phrases share one set of rules. All of the last round's scenarios have regression tests. The brief for trimming adjectives was made firmer (cut only filler; when unsure, leave it; missing the target is fine), and its target figure is conditional.
+Accepted limits, by design: "one", "once" and "a second go" are not checked, and some ambiguous uses restore a paragraph needlessly. This is a heuristic safety net, not a parser: do not list further rare phrasings unless a common one in fiction is badly handled. Report bugs, panics, contradictions and false claims.
+
+Numbered findings with severity, file and line, scenario and fix. Then one last line: "Clear to commit" or "Fix first".
+
+The diff: (left out here; see the commit)

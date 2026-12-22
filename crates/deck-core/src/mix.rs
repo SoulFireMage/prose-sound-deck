@@ -553,6 +553,30 @@ pub struct Plan {
     cfg: Config,
 }
 
+/// Limits on trimming adjectives: the count alone would take images and voice with the filler.
+const ADJECTIVE_CARE: &str = "\
+- When cutting adjectives, cut only filler: stock words that add no picture, such as little, great or lovely.
+  - Before each cut, ask whether the line loses a picture, a feeling, a fact, a contrast or a beat. If it does, or you are unsure, leave the word in.
+  - Leave comparisons and their details alone (a simile keeps its adjectives), and colours.
+  - Leave deliberate emphasis alone. Even a stock word stays where the narrator leans on it: in a short line, or in the closing words a sentence builds up to.
+  - Missing the adjective target is fine; losing an image or the voice is not. The other points of this brief still apply.
+";
+
+/// Whether the brief may ask for fewer adjectives for this target: moved down, varied or evened
+/// out, or marked high somewhere (`pushes`: the directions its flagged paragraphs need).
+fn trims_adjectives(signal: &str, need: Need, pushes: &BTreeSet<i8>) -> bool {
+    signal == "orn.adj_density"
+        && match need {
+            Need::Nothing => false,
+            Need::Move(d) => d < 0.0,
+            Need::Vary => true,
+            Need::Curve | Need::Tame => pushes.iter().any(|&p| p != 1),
+        }
+}
+
+/// Every signal that can be a target should have advice of its own; this is the last resort.
+const GENERIC_ADVICE: &str = "Adjust the prose in the requested direction.";
+
 fn advice(signal: &str, up: bool) -> &'static str {
     match (signal, up) {
         ("sentence.length", true) => "Lengthen sentences: join short, related sentences into longer, flowing ones.",
@@ -619,7 +643,19 @@ fn advice(signal: &str, up: bool) -> &'static str {
         ("stress.ac2", false) => "Avoid a sing-song da-DUM da-DUM rhythm; vary the stress pattern.",
         ("stress.ac3", true) => "Lean towards a rolling DUM-da-da rhythm (two light syllables between stresses).",
         ("stress.ac3", false) => "Avoid a rolling DUM-da-da rhythm; vary the stress pattern.",
-        _ => "Adjust the prose in the requested direction.",
+        ("orn.adj_density", true) => "Use more adjectives where they sharpen a picture.",
+        ("orn.adj_density", false) => "Use fewer adjectives, by cutting filler.",
+        ("orn.adv_density", true) => "Use more adverbs where they add something the verb does not.",
+        ("orn.adv_density", false) => "Use fewer adverbs: cut the ones that add nothing, starting with intensifiers and hedges.",
+        ("orn.manner_adv_density", true) => "Use more -ly adverbs of manner where they add something the verb does not.",
+        ("orn.manner_adv_density", false) => "Use fewer -ly adverbs of manner: cut the ones the verb already implies.",
+        ("syntax.pos_parallel", true) => "Give neighbouring sentences a more similar grammatical shape.",
+        ("syntax.pos_parallel", false) => "Vary the grammatical shape of neighbouring sentences.",
+        ("echo.anaphora", true) => "Let some neighbouring sentences open with the same words, deliberately.",
+        ("echo.anaphora", false) => "Avoid opening neighbouring sentences with the same words.",
+        ("echo.epistrophe", true) => "Let some neighbouring sentences close on the same words, deliberately.",
+        ("echo.epistrophe", false) => "Avoid closing neighbouring sentences on the same words.",
+        _ => GENERIC_ADVICE,
     }
 }
 
@@ -661,6 +697,12 @@ fn label(signal: &str) -> String {
         "page.dialogue_frac" => "the share of text in dialogue",
         "page.para_words" => "paragraph length (words)",
         "page.dialogue_paras_per_1k" => "dialogue paragraphs per 1,000 words",
+        "orn.adj_density" => "adjectives per 100 content words",
+        "orn.adv_density" => "adverbs per 100 content words",
+        "orn.manner_adv_density" => "-ly adverbs of manner per 100 content words",
+        "syntax.pos_parallel" => "the likeness in shape of neighbouring sentences",
+        "echo.anaphora" => "repeated sentence openings",
+        "echo.epistrophe" => "repeated sentence endings",
         other => other,
     }
     .to_string()
@@ -1218,9 +1260,11 @@ pub(crate) fn plan_inner(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset
 
     // The brief.
     let mut brief = String::new();
+    let mut adjective_care = false;
     for (ti, t) in targets.iter().enumerate() {
         let stream = if t.stream == Stream::All { String::new() } else { format!(" (in the {})", t.stream.as_str()) };
         let pushes: BTreeSet<i8> = flags.iter().flatten().filter(|f| f.0 == ti).map(|f| f.2).collect();
+        adjective_care |= trims_adjectives(&t.signal, needs[ti], &pushes);
         match needs[ti] {
             Need::Nothing => continue,
             Need::Curve => {
@@ -1255,11 +1299,21 @@ pub(crate) fn plan_inner(src: &str, lex: &Lexicon, cfg: &Config, preset: &Preset
             Need::Move(_) => {}
         }
         let now = location(&report_post, &t.signal, t.stream).unwrap_or(t.original);
-        let aim = if t.kind == TargetKind::Profile { format!("aim for about {} (the profile's typical value)", fmt_num(t.center)) } else { format!("aim for about {}", fmt_num(t.center)) };
+        let aim = if trims_adjectives(&t.signal, needs[ti], &pushes) {
+            // A wide spread can put the target below zero, which no cut can reach.
+            if t.center > 0.0 {
+                format!("the target is about {}, if cutting filler alone gets there", fmt_num(t.center))
+            } else {
+                "cut what filler there is".to_string()
+            }
+        } else if t.kind == TargetKind::Profile { format!("aim for about {} (the profile's typical value)", fmt_num(t.center)) } else { format!("aim for about {}", fmt_num(t.center)) };
         brief.push_str(&format!("- {}{} Measured: {} averages about {} now; {aim}.\n", advice(&t.signal, t.dir() > 0.0), stream, label(&t.signal), fmt_num(now)));
     }
     if targets.iter().any(|t| t.envelope.is_some()) {
         brief.push_str("- Keep the natural variation: do not even everything out to the average; strong passages may stay strong.\n");
+    }
+    if adjective_care {
+        brief.push_str(ADJECTIVE_CARE);
     }
     if targets.iter().any(|t| t.signal.starts_with("sound.") || t.signal.starts_with("word.") || t.signal.starts_with("stress.")) {
         warnings.push("sound, rhythm and word-weight targets are hard for a model to hit by instruction; expect more reverts".into());
@@ -1364,6 +1418,9 @@ impl Plan {
             u.push_str("A previous attempt at these paragraphs was rejected because:\n");
             for r in rs {
                 u.push_str(&format!("- {r}\n"));
+            }
+            if self.brief.contains(ADJECTIVE_CARE) {
+                u.push_str("The limits on cutting adjectives still hold.\n");
             }
             u.push('\n');
         }
@@ -1945,8 +2002,10 @@ impl Plan {
                 fate.reasons.push(format!("¶{n}: length changed to {:.0}% of the original", r * 100.0));
             }
         }
-        if numbers(old) != numbers(new) {
-            fate.reasons.push(format!("¶{n}: numbers changed"));
+        let (q0, q1) = (quantities(old), quantities(new));
+        if q0 != q1 {
+            let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+            fate.reasons.push(format!("¶{n}: numbers changed ({} → {})", list(&q0), list(&q1)));
         }
         if name_sequence(old, &lex.project_names) != name_sequence(new, &lex.project_names) {
             fate.reasons.push(format!("¶{n}: project names changed or reordered"));
@@ -2029,14 +2088,14 @@ fn quoted(d: &Doc, src: &str) -> Vec<String> {
     out
 }
 
-/// Every number in order, with its sign and decimal or thousands separators (Unicode digits and
+/// Every number written in digits, in order and with its character position: its sign and decimal or thousands separators (Unicode digits and
 /// vulgar fractions included). "−5" and "5" differ; so do "20 … 5" and "5 … 20".
-fn numbers(s: &str) -> Vec<String> {
-    let chars: Vec<char> = s.chars().collect();
+fn digits_at(chars: &[char]) -> Vec<(usize, String)> {
     let mut v = Vec::new();
     let mut i = 0;
     while i < chars.len() {
         if chars[i].is_numeric() {
+            let start = i;
             let mut cur = String::new();
             // A sign directly before the number, itself after a space, bracket or the start.
             if i > 0 && matches!(chars[i - 1], '-' | '−' | '–' | '+') && (i < 2 || chars[i - 2].is_whitespace() || "([{\"'“‘".contains(chars[i - 2])) {
@@ -2054,12 +2113,122 @@ fn numbers(s: &str) -> Vec<String> {
             if i < chars.len() && matches!(chars[i], '%' | '‰' | '°') {
                 cur.push(chars[i]);
             }
-            v.push(cur);
+            v.push((start, cur));
         } else {
             i += 1;
         }
     }
     v
+}
+
+const TENS: &[&str] = &["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+/// Cardinals: always counted.
+const CARDINALS: &[&str] = &[
+    "zero", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "hundreds", "thousand",
+    "thousands", "million", "millions", "billion", "billions", "dozen", "dozens", "tens", "twenties", "thirties", "forties", "fifties", "sixties",
+    "seventies", "eighties", "nineties",
+];
+
+/// Ordinals and fractions: counted except in a few set compounds ("third-rate").
+const ORDINALS: &[&str] = &[
+    "twice", "thrice", "halves", "third", "thirds", "fourth", "fourths", "fifth", "fifths", "sixth", "sixths", "seventh", "sevenths", "eighth", "eighths",
+    "ninth", "ninths", "tenth", "tenths", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth",
+    "nineteenth", "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth", "hundredth", "hundredths",
+    "thousandth", "thousandths",
+];
+
+/// What a half or a quarter is commonly a half or a quarter of.
+const MEASURES: &[&str] = &[
+    "hour", "hours", "mile", "miles", "league", "leagues", "yard", "yards", "foot", "feet", "inch", "inches", "turn", "turns", "pint", "pints", "pound",
+    "pounds", "ounce", "ounces", "acre", "acres", "year", "years", "dozen", "century",
+];
+
+/// Spelled-out numbers, ordinals and fractions with their character positions.
+///
+/// A hyphen counts as a space, so "a half-mile" and "a half mile" read the same. Words that are
+/// only sometimes numbers count by their neighbours in the same clause: "first" and "second"
+/// after "the", a possessive or a tens word, unless a clause follows ("the second he left");
+/// "one" only after a tens word; "half" and "quarter" before what they divide. So "one", "once",
+/// "a second go" and "half asleep" are not checked.
+fn number_words_at(chars: &[char]) -> Vec<(usize, String)> {
+    const DETERMINERS: &[&str] = &["the", "a", "an", "my", "your", "his", "her", "its", "our", "their", "this", "that", "these", "those"];
+    const POSSESSIVES: &[&str] = &["my", "your", "his", "her", "its", "our", "their"];
+    const PRONOUNS: &[&str] = &["i", "you", "he", "she", "it", "we", "they", "there"];
+    const SET_COMPOUNDS: &[&str] = &["rate", "class", "hand", "party", "person", "degree"];
+    /// How a word follows the one before it.
+    #[derive(PartialEq, Clone, Copy)]
+    enum Join {
+        Apart,
+        Space,
+        Hyphen,
+    }
+    let apostrophe = |c: char| matches!(c, '\'' | '’');
+    let hyphen = |c: char| matches!(c, '-' | '‐' | '‑');
+    let letter = |i: usize| chars.get(i).is_some_and(|c| c.is_alphabetic());
+    let mut words: Vec<(usize, String, Join)> = Vec::new();
+    let (mut i, mut join) = (0, Join::Apart);
+    while i < chars.len() {
+        if chars[i].is_alphabetic() {
+            let start = i;
+            while letter(i) || (i < chars.len() && apostrophe(chars[i]) && letter(i + 1)) {
+                i += 1;
+            }
+            // A plural possessive keeps its apostrophe ("the girls' first day").
+            if i < chars.len() && apostrophe(chars[i]) && matches!(chars[i - 1], 's' | 'S') && chars.get(i + 1).is_some_and(|c| c.is_whitespace()) {
+                i += 1;
+            }
+            let w = chars[start..i].iter().collect::<String>().to_lowercase().replace('’', "'");
+            words.push((start, w, join));
+            join = Join::Space;
+        } else {
+            if hyphen(chars[i]) && i > 0 && chars[i - 1].is_alphabetic() && letter(i + 1) {
+                join = Join::Hyphen;
+            } else if !chars[i].is_whitespace() && !matches!(chars[i], '*' | '_') {
+                // Emphasis marks do not end a clause; other punctuation (and digits) does.
+                join = Join::Apart;
+            }
+            i += 1;
+        }
+    }
+    let before = |k: usize| if k > 0 && words[k].2 != Join::Apart { words[k - 1].1.as_str() } else { "" };
+    let mut out = Vec::new();
+    for (k, (start, w, _)) in words.iter().enumerate() {
+        let prev = before(k);
+        let (next, next_join) = words.get(k + 1).filter(|n| n.2 != Join::Apart).map_or(("", Join::Apart), |n| (n.1.as_str(), n.2));
+        let set_compound = next_join == Join::Hyphen && SET_COMPOUNDS.contains(&next);
+        let measured = next == "of" || MEASURES.contains(&next);
+        let w = possessive(w);
+        let counts = match w {
+            "one" => TENS.contains(&prev),
+            "first" | "second" => {
+                let clause = PRONOUNS.contains(&next.split('\'').next().unwrap_or(next)) || DETERMINERS.contains(&next);
+                let owned = prev == "the" || POSSESSIVES.contains(&prev) || prev.ends_with("'s") || prev.ends_with("s'");
+                TENS.contains(&prev) || (owned && !clause && !set_compound && !matches!(next, "thought" | "thoughts"))
+            }
+            "half" => measured || next == "past" || DETERMINERS.contains(&next) || (prev == "a" && (next.is_empty() || before(k - 1) == "and")),
+            "quarter" => measured || matches!(next, "to" | "past") || (matches!(prev, "a" | "one") && (next.is_empty() || before(k - 1) == "and")),
+            "quarters" => CARDINALS.contains(&prev),
+            w => CARDINALS.contains(&w) || (ORDINALS.contains(&w) && !set_compound),
+        };
+        if counts {
+            // "A quarter past" and "a quarter to" are different times.
+            let clock = w == "quarter" && matches!(next, "to" | "past");
+            out.push((*start, if clock { format!("{w} {next}") } else { w.to_string() }));
+        }
+    }
+    out
+}
+
+/// Every number in the text, digits and words together, in order: so quantities cannot trade
+/// places between the two spellings.
+fn quantities(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut v = digits_at(&chars);
+    v.extend(number_words_at(&chars));
+    v.sort_by_key(|x| x.0); // stable: a compound's parts keep their order
+    v.into_iter().map(|x| x.1).collect()
 }
 
 /// The project names in a paragraph, in order (Unicode case-insensitive, possessives stripped).

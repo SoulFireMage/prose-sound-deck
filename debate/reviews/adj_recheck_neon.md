@@ -1,0 +1,21 @@
+1. **Medium** — [mix.rs](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L2150-L2164), [mix.rs](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L2182)
+   - **Scenario:** `prev.ends_with("s'")` on line 2182 is unreachable. The tokeniser only consumes `'`/`’` when `chars[i + 1]` is alphabetic, so no token can ever end in `'`; the trailing apostrophe in `"James' second try"` or `"the girls' first day"` instead hits the `else` branch (line 2160) and resets `joined = false` (`prev = ""`). Dropping the ordinal (`"James' second try"` → `"James' next try"`) passes silently (`[] == []`), while a routine possessive-to-pronoun rewrite (`"James' second try"` ↔ `"his second try"`, `"the girls' first day"` ↔ `"their first day"`) falsely rejects (`none → second` / `none → first`).
+   - **Fix:** After the inner word loop, consume a trailing `'`/`’` when the token ends in `s`/`S` and the following character is whitespace, emphasis (`*`/`_`), or end-of-input, and add a regression test for `"James' second try"` against both `"James' next try"` and `"his second try"`.
+
+2. **Medium** — [mix.rs](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L2180-L2187)
+   - **Scenario:** Requiring `!next.is_empty()` excludes `"the first"` / `"the second"` (and possessive forms) whenever punctuation follows. Reversing or dropping clause-final ordinals (`"She was the first, and he was the second."` → `"She was the second, and he was the first."`, or `"He took the first."` → `"He took the last."`) passes silently (`[] == []`). It also rejects filler-adjective cuts across a coordinate comma: `"Her first, lovely dress"` (`next = ""` → `[]`) → `"Her first dress"` (`next = "dress"` → `["first"]`).
+   - **Fix:** Drop `&& !next.is_empty()` from the `"first" | "second"` arm (existing non-numeric cases like `"At that very second."`, `"For a second,"`, `"at first,"`, and `"First, check..."` are already excluded by `prev`, and `"The second he left."` by `PRONOUNS`).
+
+3. **Medium** — [mix.rs](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L2170-L2175)
+   - **Scenario:** Hyphenated compounds split inconsistently with the unhyphenated rules:
+     - In mixed compounds (`numeric == false`), only `CARDINALS` survive, so `"a twenty-one-year-old"` → `"a twenty-year-old"` and `"a twenty-second-floor window"` → `"a twenty-floor window"` both yield `["twenty"]` and pass silently; `"a quarter-hour"` / `"a quarter-mile"` yield `[]` even though unhyphenated `"a quarter hour"` / `"a quarter mile"` count on line 2189.
+     - In wholly numeric compounds (`numeric == true`), `"one"` is always emitted, so routine hyphen/phrasing edits (`"one-third"` ↔ `"one third"` / `"a third"`, `"one-quarter"` ↔ `"a quarter"`, `"one-and-a-half"` ↔ `"one and a half"`) and `"a quarter-hour"` ↔ `"a quarter hour"` falsely reject.
+   - **Fix:** Iterate compound `parts` with their neighbours (`prev_part`/`next_part`): count `"one"`/`"first"`/`"second"` after `TENS` even when `numeric` is false; inside `numeric` compounds only emit `"one"` when preceded by `TENS` (matching unhyphenated text); and count `"quarter"` before `"turn" | "hour" | "mile"` in compounds to match line 2189.
+
+4. **Low** — [mix.rs](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L2142-L2143), [mix.rs](file:///C:/ProseStylist/crates/deck-core/src/mix.rs#L2184-L2188)
+   - **Scenario:** Two small gaps in `PRONOUNS` and `DETERMINERS`:
+     - Because tokens retain internal apostrophes, contracted pronouns (`"he'd"`, `"she's"`, `"I'm"`, `"they'd"`, `"it's"`, `"there's"`) do not match `PRONOUNS`. `"The second he'd opened the door"` counts `"second"` while `"The second he had opened the door"` does not, falsely rejecting contractions/expansions and rephrasings like `"The second she'd stepped inside"` → `"As soon as she'd stepped inside"`.
+     - `DETERMINERS` includes `"this"`/`"that"` but omits `"these"`/`"those"`, so `"half those ropes"` → `"those ropes"` passes silently (`[] == []`), and `"half the ropes"` ↔ `"half those ropes"` or `"The second those doors opened"` → `"As soon as those doors opened"` falsely rejects.
+   - **Fix:** Add `"these"` and `"those"` to `DETERMINERS`, and match `PRONOUNS` against `next.split('\'').next().unwrap_or(next)`.
+
+Fix first

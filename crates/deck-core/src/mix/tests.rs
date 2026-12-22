@@ -107,7 +107,7 @@ fn gate_keeps_good_islands_and_reverts_harmful_ones() {
     assert_eq!(f0.fate, "kept", "{:?}", f0.reasons);
     let f1 = fates.iter().find(|f| f.island == 1).unwrap();
     assert_eq!(f1.fate, "reverted");
-    assert!(f1.reasons.iter().any(|r| r.ends_with("numbers changed")), "{:?}", f1.reasons);
+    assert!(f1.reasons.iter().any(|r| r.ends_with("numbers changed (5 → 6)")), "{:?}", f1.reasons);
     // The output never scores worse than the transformed text.
     let report = p.report(&lex, &accepted, fates, Vec::new(), false);
     assert!(report.objective["final"].local <= report.objective["post_transform"].local);
@@ -218,12 +218,12 @@ fn assemble_replaces_only_chosen_paragraphs() {
 #[test]
 fn levenshtein_basics() {
     assert_eq!(levenshtein(&['k', 'i', 't', 't', 'e', 'n'], &['s', 'i', 't', 't', 'i', 'n', 'g']), 3);
-    assert_eq!(numbers("It was 5 miles at 3:15, then 2.5."), vec!["5", "3:15", "2.5"]);
+    assert_eq!(quantities("It was 5 miles at 3:15, then 2.5."), vec!["5", "3:15", "2.5"]);
     // Signs and order matter.
-    assert_ne!(numbers("It fell to −5 degrees."), numbers("It fell to 5 degrees."));
-    assert_ne!(numbers("She paid 20 and received 5."), numbers("She paid 5 and received 20."));
-    assert_eq!(numbers("Pages 3-5."), vec!["3", "5"]);
-    assert_eq!(numbers("Half: ½."), vec!["½"]);
+    assert_ne!(quantities("It fell to −5 degrees."), quantities("It fell to 5 degrees."));
+    assert_ne!(quantities("She paid 20 and received 5."), quantities("She paid 5 and received 20."));
+    assert_eq!(quantities("Pages 3-5."), vec!["3", "5"]);
+    assert_eq!(quantities("Half: ½."), vec!["½"]);
 }
 
 #[test]
@@ -236,8 +236,8 @@ fn reply_tags_must_be_exact() {
 
 #[test]
 fn numbers_keep_units_and_leading_points() {
-    assert_ne!(numbers("It was .5 of it."), numbers("It was 5 of it."));
-    assert_ne!(numbers("Up 5% today."), numbers("Up 5 today."));
+    assert_ne!(quantities("It was .5 of it."), quantities("It was 5 of it."));
+    assert_ne!(quantities("Up 5% today."), quantities("Up 5 today."));
     let names: std::collections::HashSet<String> = ["éva".to_string()].into_iter().collect();
     assert_eq!(name_sequence("ÉVA’S crate.", &names), vec!["éva"]);
 }
@@ -680,4 +680,159 @@ fn a_patch_set_embeds_only_scoring_figures() {
     assert!(snap.chapters.is_empty() && snap.correlations.is_empty());
     assert_eq!(snap.signals.keys().collect::<Vec<_>>(), vec!["sentence.length"]);
     assert!(snap.signals.values().flat_map(|s| s.values()).all(|st| st.chapter_medians.is_empty()));
+}
+
+#[test]
+fn spelled_out_numbers_are_checked() {
+    let q = |s: &str| quantities(s);
+    let same = |a: &str, b: &str| assert_eq!(q(a), q(b), "{a} / {b}");
+    let differ = |a: &str, b: &str| assert_ne!(q(a), q(b), "{a} / {b}");
+    differ("She took a third turn.", "She took another turn.");
+    differ("Twelve ropes down each side.", "Ten ropes down each side.");
+    differ("two towers and five gates", "five towers and two gates");
+    differ("2 horses and three riders", "three horses and 2 riders");
+    differ("three-fifths of the crew", "three-sixths of the crew");
+    differ("two halves", "two");
+    differ("twenty-one miles", "twenty miles");
+    differ("the twenty-second day", "the twenty-third day");
+    differ("the twenty-second day", "the twentieth day");
+    differ("a six-foot wall", "a nine-foot wall");
+    differ("in her thirties", "in her forties");
+    differ("Mara's second try", "Mara's next try");
+    differ("half the span", "the span");
+    assert_eq!(q("All twenty-four of them, twice."), vec!["twenty", "four", "twice"]);
+    assert_eq!(q("On the *second* turn, half the First span."), vec!["second", "half", "first"]);
+    assert_eq!(q("the first span, three quarters full"), vec!["first", "three", "quarters"]);
+    // Moments, pronouns and set phrases are not numbers.
+    assert!(q("For a second, at first, one of them waited once.").is_empty());
+    same("The second he opened the door, it rang.", "As he opened the door, it rang.");
+    same("At that very second.", "At that second.");
+    same("The very second he left.", "The second he left.");
+    same("It gave her second thoughts.", "It gave her doubts.");
+    same("Mara's second try", "her second try");
+    same("They fought at close quarters, half-heartedly.", "They fought close up, reluctantly.");
+    same("It was half open and third-rate.", "It was ajar and poor.");
+    differ("a twenty-one-year-old", "a twenty-year-old");
+    differ("a twenty-second-floor window", "a twenty-floor window");
+    differ("a half-mile walk", "a mile walk");
+    differ("at half past six", "at six");
+    differ("She chose the first.", "She chose the second.");
+    differ("the third-floor window", "the fourth-floor window");
+    differ("James' second try", "James' next try");
+    differ("two and a half miles", "two miles");
+    differ("half those ropes", "those ropes");
+    same("James' second try", "his second try");
+    same("the girls’ first day", "their first day");
+    same("Her first, lovely dress", "Her first dress");
+    same("a quarter-hour", "a quarter hour");
+    same("one-quarter", "a quarter");
+    assert_eq!(q("one-quarter"), vec!["quarter"]);
+    differ("a quarter past six", "a quarter to six");
+    differ("an hour and a quarter later", "an hour later");
+    same("one-third of it", "a third of it");
+    same("one-and-a-half miles", "one and a half miles");
+    same("The second he'd opened the door", "The moment he'd opened the door");
+    same("The second those doors opened", "As soon as those doors opened");
+    same("a half-open door", "an open door");
+    same("the second-hand coat", "the old coat");
+    // A neighbour across punctuation is no neighbour.
+    same("He looked at her. \"Second time today,\" she said.", "He looked away. \"Second time today,\" she said.");
+    same("What was she looking at? First, check the lock.", "What was she watching? First, check the lock.");
+}
+
+#[test]
+fn a_changed_number_word_restores_only_its_paragraph() {
+    let mut pr = preset(1.0);
+    pr.mix.scope = crate::preset::Scope::Full;
+    let p = plan(CHAPTER, &mini(), &Config::default(), &pr).unwrap();
+    assert_eq!(p.islands.len(), 1);
+    let mut r: Rewrite = (0..4).map(|pi| (pi, p.para_text(pi).to_string())).collect();
+    r.insert(0, "The rain fell and the wind rose. She ran home. The door was shut. She knocked again.".into());
+    r.insert(2, "It was 5 miles and the cart broke. They walked on. The sky was dark and night came fast.".into());
+    let (kept, fates) = p.gate(&mini(), &BTreeMap::new(), &BTreeMap::from([(p.islands[0].id, r)]));
+    assert_eq!(fates[0].fate, "kept", "{:?}", fates[0]);
+    let text = p.assemble(&kept).0;
+    assert!(text.contains("She knocked twice.") && !text.contains("knocked again"), "{text}");
+    assert!(text.contains("It was 5 miles and the cart broke."), "{text}");
+    let said = format!("{:?}", fates[0]);
+    assert!(said.contains("numbers changed (twice → none)"), "{said}");
+}
+
+/// Two plain and two adjective-heavy paragraphs, with a tagger that knows their words.
+fn adjective_plan(targets: Vec<Target>) -> Plan {
+    let mut l = mini();
+    l.set_tagger(crate::pos::Tagger::from_dict(&[
+        ("old", "ADJ"), ("little", "ADJ"), ("red", "ADJ"), ("great", "ADJ"), ("man", "NOUN"), ("door", "NOUN"), ("house", "NOUN"),
+        ("closed", "VERB"), ("walked", "VERB"), ("road", "NOUN"), ("the", "DET"), ("a", "DET"),
+    ]));
+    let plain = "The man closed the door. The man walked the road. The door closed. The man walked the house road.";
+    let rich = "The little old man closed the great red door. The great old man walked the little red road house.";
+    let src = format!("{plain}\n\n{rich}\n\n{plain}\n\n{rich}\n");
+    let mut pr = preset(1.0);
+    pr.targets = targets;
+    plan(&src, &l, &Config { passage_words: 20, ..Config::default() }, &pr).unwrap()
+}
+
+#[test]
+fn trimming_adjectives_protects_images() {
+    let adj = |delta: f64| Target { signal: "orn.adj_density".into(), delta, ..Target::default() };
+    let down = adjective_plan(vec![adj(-1.0)]).brief;
+    assert!(down.contains("Use fewer adjectives") && down.contains(ADJECTIVE_CARE), "{down}");
+    assert!(!down.contains("orn.adj_density"), "{down}");
+    let up = adjective_plan(vec![adj(1.0)]).brief;
+    assert!(up.contains("Use more adjectives") && !up.contains(ADJECTIVE_CARE), "{up}");
+    assert!(!plan_for(1.0).brief.contains(ADJECTIVE_CARE));
+    // Whenever the brief asks for fewer adjectives, the limits come with it: with another target
+    // alongside, and along a curve that goes both ways.
+    let both = adjective_plan(vec![adj(-1.0), Target { signal: "sentence.length".into(), delta: 1.0, ..Target::default() }]).brief;
+    assert!(both.contains("Lengthen") && both.contains("Use fewer adjectives") && both.contains(ADJECTIVE_CARE), "{both}");
+    let curve = Target {
+        kind: TargetKind::Curve,
+        points: [("start", 2.0), ("end", -2.0)].iter().map(|(at, d)| crate::preset::CurvePoint { at: at.to_string(), delta: *d }).collect(),
+        ..adj(0.0)
+    };
+    let curve = adjective_plan(vec![curve]).brief;
+    assert_eq!(curve.contains("Use fewer adjectives"), curve.contains(ADJECTIVE_CARE), "{curve}");
+    assert!(curve.contains(ADJECTIVE_CARE), "{curve}");
+}
+
+#[test]
+fn an_unreachable_adjective_target_is_not_stated() {
+    let adj = |delta: f64| vec![Target { signal: "orn.adj_density".into(), delta, ..Target::default() }];
+    let near = adjective_plan(adj(-0.6));
+    assert!(near.targets[0].center > 0.0 && near.brief.contains("the target is about"), "{}", near.brief);
+    let far = adjective_plan(adj(-50.0));
+    assert!(far.targets[0].center <= 0.0 && !far.brief.contains("the target is about"), "{}", far.brief);
+    assert!(far.brief.contains(ADJECTIVE_CARE));
+}
+
+#[test]
+fn adjective_limits_follow_what_the_brief_asks() {
+    let set = |v: &[i8]| v.iter().copied().collect::<BTreeSet<i8>>();
+    let t = |need, pushes: &[i8]| trims_adjectives("orn.adj_density", need, &set(pushes));
+    // A move is stated even when none of this target's paragraphs is flagged.
+    assert!(t(Need::Move(-1.0), &[]) && !t(Need::Move(1.0), &[1]));
+    assert!(t(Need::Vary, &[]) && t(Need::Tame, &[2]) && t(Need::Tame, &[-1, 1]) && !t(Need::Tame, &[1]));
+    assert!(t(Need::Curve, &[-1, 1]) && !t(Need::Curve, &[1]) && !t(Need::Curve, &[]) && !t(Need::Nothing, &[]));
+    assert!(!trims_adjectives("sentence.length", Need::Move(-1.0), &set(&[-1])));
+}
+
+#[test]
+fn every_mixable_signal_has_its_own_advice_and_name() {
+    let mut mixable = 0;
+    for s in crate::catalogue::CATALOGUE.iter() {
+        if !NOT_MONITORED.iter().any(|p| s.id.starts_with(p)) {
+            assert_ne!(label(s.id), s.id, "{} has no plain name", s.id);
+            for up in [true, false] {
+                assert_ne!(advice(s.id, up), GENERIC_ADVICE, "{} has no advice", s.id);
+            }
+        }
+        let mut pr = preset(1.0);
+        pr.targets[0].signal = s.id.into();
+        if pr.validate(true).is_ok() {
+            mixable += 1;
+            assert!(!NOT_MONITORED.iter().any(|p| s.id.starts_with(p)), "{} was not checked", s.id);
+        }
+    }
+    assert!(mixable >= 25, "only {mixable} signals can be targets");
 }
